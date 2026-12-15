@@ -2,41 +2,49 @@
 import * as vscode from 'vscode';
 import type { ReportStore } from './model';
 import { readSettings } from './settings';
-import { severityOf, worst, type Severity } from './severity';
+import { markerOf, MARKERS, worstMarker, type Marker } from './severity';
 
-const SEVERITIES: readonly Severity[] = ['good', 'warning', 'critical'];
+// Hot partial lines keep the red background of hot lines; only the icon differs.
+const COLOR: Record<Marker, string> = {
+  good: 'good',
+  partial: 'partial',
+  warning: 'warning',
+  criticalPartial: 'critical',
+  critical: 'critical',
+};
 
 function capitalize(s: string): string {
   return s[0].toUpperCase() + s.slice(1);
 }
 
 export class Decorator implements vscode.Disposable {
-  private readonly fresh = new Map<Severity, vscode.TextEditorDecorationType>();
-  private readonly stale = new Map<Severity, vscode.TextEditorDecorationType>();
+  private readonly fresh = new Map<Marker, vscode.TextEditorDecorationType>();
+  private readonly stale = new Map<Marker, vscode.TextEditorDecorationType>();
 
   constructor(
     extensionUri: vscode.Uri,
     private readonly store: ReportStore,
   ) {
-    for (const s of SEVERITIES) {
-      const icon = vscode.Uri.joinPath(extensionUri, 'media', `${s}.svg`);
+    for (const m of MARKERS) {
+      const icon = vscode.Uri.joinPath(extensionUri, 'media', `${m}.svg`);
+      const color = COLOR[m];
       this.fresh.set(
-        s,
+        m,
         vscode.window.createTextEditorDecorationType({
           isWholeLine: true,
-          backgroundColor: new vscode.ThemeColor(`simdLens.${s}Background`),
+          backgroundColor: new vscode.ThemeColor(`simdLens.${color}Background`),
           gutterIconPath: icon,
           gutterIconSize: '75%',
-          overviewRulerColor: new vscode.ThemeColor(`simdLens.${s}Background`),
+          overviewRulerColor: new vscode.ThemeColor(`simdLens.${color}Background`),
           overviewRulerLane: vscode.OverviewRulerLane.Left,
         }),
       );
       // Faded: lighter background, no gutter icon or ruler mark.
       this.stale.set(
-        s,
+        m,
         vscode.window.createTextEditorDecorationType({
           isWholeLine: true,
-          backgroundColor: new vscode.ThemeColor(`simdLens.stale${capitalize(s)}Background`),
+          backgroundColor: new vscode.ThemeColor(`simdLens.stale${capitalize(color)}Background`),
         }),
       );
     }
@@ -51,7 +59,7 @@ export class Decorator implements vscode.Disposable {
   }
 
   refresh(editor: vscode.TextEditor): void {
-    const ranges = new Map<Severity, vscode.Range[]>(SEVERITIES.map((s) => [s, []]));
+    const ranges = new Map<Marker, vscode.Range[]>(MARKERS.map((m) => [m, []]));
     const settings = readSettings(editor.document.uri);
     const state = settings.enabled ? this.store.docState(editor.document) : undefined;
     let stale = false;
@@ -60,13 +68,13 @@ export class Decorator implements vscode.Disposable {
       const lastLine = editor.document.lineCount - 1;
       for (const [line, remarks] of this.store.remarksByLine(state)) {
         if (line < 0 || line > lastLine) continue;
-        const sev = worst(remarks.map((r) => severityOf(r, settings, state.record.profileAvailable)));
-        if (sev) ranges.get(sev)!.push(new vscode.Range(line, 0, line, 0));
+        const marker = worstMarker(remarks.map((r) => markerOf(r, settings, state.record.profileAvailable)));
+        if (marker) ranges.get(marker)!.push(new vscode.Range(line, 0, line, 0));
       }
     }
-    for (const s of SEVERITIES) {
-      editor.setDecorations((stale ? this.stale : this.fresh).get(s)!, ranges.get(s)!);
-      editor.setDecorations((stale ? this.fresh : this.stale).get(s)!, []);
+    for (const m of MARKERS) {
+      editor.setDecorations((stale ? this.stale : this.fresh).get(m)!, ranges.get(m)!);
+      editor.setDecorations((stale ? this.fresh : this.stale).get(m)!, []);
     }
   }
 }

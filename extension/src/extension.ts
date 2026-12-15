@@ -64,6 +64,12 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
+/** Codicon of a quick-pick entry: hot first, then partial (half-filled circle) or missed. */
+function icon(severity: Severity, partial: boolean): string {
+  if (severity === 'critical') return '$(error)';
+  return partial ? '$(color-mode)' : '$(warning)';
+}
+
 interface HotspotItem extends vscode.QuickPickItem {
   uri: vscode.Uri;
   line: number; // 0-based
@@ -84,7 +90,7 @@ async function showHotspots(store: ReportStore): Promise<void> {
       const line = state ? state.lines[i] : r.line - 1;
       const relative = vscode.workspace.asRelativePath(record.uri);
       items.push({
-        label: `${severity === 'critical' ? '$(error)' : '$(warning)'} ${path.basename(record.uri.fsPath)}:${line + 1}`,
+        label: `${icon(severity, r.status === 'partial')} ${path.basename(record.uri.fsPath)}:${line + 1}`,
         description: [badge(r), r.pass, profileLine(r, record.profileSource)].filter(Boolean).join(' · '),
         detail: `${relative} — ${primaryReason(r)}`,
         uri: record.uri,

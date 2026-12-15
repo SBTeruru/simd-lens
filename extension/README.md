@@ -8,10 +8,12 @@ SIMD Lens reads `simd-lens.json`, written by `simd-lens-cli` from the compiler's
 ## What you see
 
 - **Green**: the loop was vectorized.
-- **Yellow**: the loop was not vectorized, or only some of its instances were (for example, one template
+- **Yellow**: the loop was not vectorized.
+- **Blue, half-filled circle**: only some instances of the loop were vectorized (for example, one template
   instantiation vectorized and another did not).
 - **Red**: a loop that was not (fully) vectorized and takes at least `simdLens.hotspotThresholdPercent` of
-  the CPU time. This needs a profile.
+  the CPU time. A half-filled red circle marks a hot loop that was partially vectorized. This needs a
+  profile.
 - **Faded**: the source changed after the build, so the data may be out of date.
 
 Hover over the loop keyword (`for`, `while`, `do`) to see the compiler's reason, the vector width and

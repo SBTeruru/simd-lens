@@ -2,7 +2,16 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { parseReport, type RemarkEntry } from '../schema';
-import { inProblems, projectStats, severityOf, summarize, worst, type SeveritySettings } from '../severity';
+import {
+  inProblems,
+  markerOf,
+  projectStats,
+  severityOf,
+  summarize,
+  worst,
+  worstMarker,
+  type SeveritySettings,
+} from '../severity';
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
@@ -128,6 +137,24 @@ test('inProblems limits the Problems panel by scope', () => {
   // Vectorized and hidden entries never go to the panel.
   assert.equal(inProblems('good', 'all', true), false);
   assert.equal(inProblems(undefined, 'all', true), false);
+});
+
+test('markerOf tells partial entries apart, worstMarker ranks them', () => {
+  const partial = { status: 'partial' as const, instances: { vectorized: 1, missed: 1 } };
+  assert.equal(markerOf(remark(partial), defaults, false), 'partial');
+  assert.equal(markerOf(remark({ ...partial, profile: vt(4) }), defaults, true), 'partial');
+  assert.equal(markerOf(remark({ ...partial, profile: vt(30) }), defaults, true), 'criticalPartial');
+  assert.equal(markerOf(remark({}), defaults, false), 'warning');
+  assert.equal(markerOf(remark({ profile: vt(30) }), defaults, true), 'critical');
+  assert.equal(markerOf(remark({ status: 'vectorized' }), defaults, false), 'good');
+  // Hidden by hideColdWarnings: no marker, as for missed entries.
+  assert.equal(markerOf(remark({ ...partial, profile: vt(1) }), { ...defaults, hideColdWarnings: true }, true), undefined);
+
+  assert.equal(worstMarker(['good', 'partial']), 'partial');
+  assert.equal(worstMarker(['partial', 'warning']), 'warning');
+  assert.equal(worstMarker(['warning', 'criticalPartial']), 'criticalPartial');
+  assert.equal(worstMarker(['criticalPartial', 'critical', undefined]), 'critical');
+  assert.equal(worstMarker([undefined]), undefined);
 });
 
 test('severity follows the spec table', () => {

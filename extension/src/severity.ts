@@ -29,6 +29,35 @@ export function severityOf(
 }
 
 /**
+ * What the editor draws for an entry: its severity, with partial entries
+ * (some instances vectorized, some not) told apart from missed ones.
+ */
+export type Marker = 'good' | 'partial' | 'warning' | 'criticalPartial' | 'critical';
+
+/** Heaviest first wins on a shared line: hot missed > hot partial > missed > partial > good. */
+const MARKER_RANK: Record<Marker, number> = { good: 0, partial: 1, warning: 2, criticalPartial: 3, critical: 4 };
+
+export const MARKERS: readonly Marker[] = ['good', 'partial', 'warning', 'criticalPartial', 'critical'];
+
+export function markerOf(
+  remark: RemarkEntry,
+  settings: SeveritySettings,
+  profileAvailable: boolean,
+): Marker | undefined {
+  const severity = severityOf(remark, settings, profileAvailable);
+  if (severity === undefined || severity === 'good' || remark.status !== 'partial') return severity;
+  return severity === 'critical' ? 'criticalPartial' : 'partial';
+}
+
+export function worstMarker(markers: Iterable<Marker | undefined>): Marker | undefined {
+  let result: Marker | undefined;
+  for (const m of markers) {
+    if (m !== undefined && (result === undefined || MARKER_RANK[m] > MARKER_RANK[result])) result = m;
+  }
+  return result;
+}
+
+/**
  * Which entries go to the Problems panel (docs/SPECIFICATION.md §6.2.1).
  * - hotAndOpenFiles: hot (critical) entries everywhere, the rest only for
  *   files open in an editor tab. Without a profile nothing is hot, so this is

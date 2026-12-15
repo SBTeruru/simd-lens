@@ -303,12 +303,15 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 
 | ステータス (`status`) | CPU時間割合 (`profile.cpu_time_percent`) | 判定 (`severity`) | エディタ表示スタイル |
 | :--- | :--- | :--- | :--- |
-| `missed` / `partial` | `>= T`（ホットスポット） | **`critical`** | 赤系ハイライト + 警告アイコン（最優先修正対象） |
-| `missed` / `partial` | `< T` またはプロファイルなし | **`warning`** | 黄/橙系ハイライト（静的なSIMD化失敗） |
-| `vectorized` | 任意 | **`good`** | 緑系ハイライト（SIMD化成功） |
+| `missed` | `>= T`（ホットスポット） | **`critical`** | 赤系ハイライト + `!` の丸アイコン（最優先修正対象） |
+| `partial` | `>= T`（ホットスポット） | **`critical`** | 赤系ハイライト + 赤の半円アイコン |
+| `missed` | `< T` またはプロファイルなし | **`warning`** | 黄/橙系ハイライト + 三角アイコン（静的なSIMD化失敗） |
+| `partial` | `< T` またはプロファイルなし | **`warning`** | **青系ハイライト** + 青の半円アイコン（一部のインスタンスのみ成功） |
+| `vectorized` | 任意 | **`good`** | 緑系ハイライト + チェックアイコン（SIMD化成功） |
 
 * **サマリー集計**（ベクトル化数・失敗数・critical 数など）も拡張側で同じ閾値を使って計算する。
-* 同一行に複数 pass のエントリがある場合、表示色は `critical` > `warning` > `good` の最も重いものを採り、ホバーには全エントリを列挙する。
+* **`partial` の表示**: `severity` は `missed` と同じ（Problems パネル・ステータスバー・`hideColdWarnings` の扱いも同じ）だが、エディタの表示（マーカー）は区別する。ホットでない `partial` は青、ホットな `partial` は赤の背景のまま半円アイコンで示す。「テンプレートの一部のインスタンスだけ失敗」は全滅（`missed`）とは対処が異なるため（M3 後の改善）。テーマ色 `simdLens.partialBackground` / `simdLens.stalePartialBackground` を追加。
+* 同一行に複数のエントリがある場合、マーカーは「ホットな missed > ホットな partial > missed > partial > vectorized」の最も重いものを採り、ホバーには全エントリを列挙する。
 * `slp-vectorizer` の `missed` は Clang がほぼ全ての非ベクトル化コード行に出力しノイズが大きいため、**デフォルトでは表示しない**（`simdLens.showSlpMissed` で表示可能）。
 
 ### 5.3 `!Analysis` の紐付けと同一行のイベント集約
@@ -397,7 +400,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 
 ### 6.3 ホバー表示内容
 マーカーの付いた行の **ループキーワード（`for` / `while` / `do`、コメント・文字列内を除く最初のもの）** にマウスカーソルを合わせると、Markdown形式で以下を表示する。キーワードの無い行（`slp-vectorizer` の行など）では行の最初のトークンを対象とする。行全体を対象にしないのは、同じ行の変数などに対する言語サーバー（clangd 等）のホバーと重ならないようにするためである。同一行に複数 pass のエントリがあれば全て表示する：
-* **ステータスバッジ**: `✅ Vectorized (Width: 8, Interleave: 2)`、`⚠️ Partially Vectorized (1/2 instances)` または `❌ Missed Vectorization`
+* **ステータスバッジ**: `✅ Vectorized (Width: 8, Interleave: 2)`、`◐ Partially Vectorized (1/2 instances)` または `❌ Missed Vectorization`
 * **プロファイル情報**（存在時）とループ範囲:
   * VTune: `CPU Time: 2.10s (56.9%) | CPI: 1.15 · Loop: lines 87–95`
   * perf: `CPU: 49.1% · 4,910 samples (perf) · Loop: lines 87–95`

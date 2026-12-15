@@ -104,6 +104,11 @@
         "defaults": { "dark": "#2ea04326", "light": "#2ea0431f", "highContrast": "#2ea04340", "highContrastLight": "#2ea04340" }
       },
       {
+        "id": "simdLens.partialBackground",
+        "description": "Background of lines where only some instances were vectorized (not hot).",
+        "defaults": { "dark": "#388bfd26", "light": "#388bfd1f", "highContrast": "#388bfd40", "highContrastLight": "#388bfd40" }
+      },
+      {
         "id": "simdLens.warningBackground",
         "description": "Background of lines whose vectorization was missed (not hot).",
         "defaults": { "dark": "#d2992233", "light": "#d299222b", "highContrast": "#d2992250", "highContrastLight": "#d2992250" }
@@ -117,6 +122,11 @@
         "id": "simdLens.staleGoodBackground",
         "description": "Background of vectorized lines when the source changed after the build.",
         "defaults": { "dark": "#2ea0430d", "light": "#2ea0430d", "highContrast": "#2ea04320", "highContrastLight": "#2ea04320" }
+      },
+      {
+        "id": "simdLens.stalePartialBackground",
+        "description": "Background of partially vectorized lines when the source changed after the build.",
+        "defaults": { "dark": "#388bfd0d", "light": "#388bfd0d", "highContrast": "#388bfd20", "highContrastLight": "#388bfd20" }
       },
       {
         "id": "simdLens.staleWarningBackground",

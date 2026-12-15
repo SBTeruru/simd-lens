@@ -21,7 +21,7 @@ export function badge(r: RemarkEntry): string {
     }
     case 'partial': {
       const total = r.instances.vectorized + r.instances.missed;
-      return `⚠️ Partially Vectorized (${r.instances.vectorized}/${total} instances)`;
+      return `◐ Partially Vectorized (${r.instances.vectorized}/${total} instances)`;
     }
     case 'missed':
       return '❌ Missed Vectorization';
