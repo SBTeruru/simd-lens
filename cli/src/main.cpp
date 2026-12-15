@@ -1,0 +1,263 @@
+// simd-lens-cli: merges LLVM optimization records (and, from M2, VTune
+// hotspots) into simd-lens.json. See docs/SPECIFICATION.md §7.
+#include <chrono>
+#include <cstdio>
+#include <format>
+#include <fstream>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
+
+#include "simd_lens/aggregator.hpp"
+#include "simd_lens/hash.hpp"
+#include "simd_lens/path_normalizer.hpp"
+#include "simd_lens/schema.hpp"
+#include "simd_lens/yaml_parser.hpp"
+
+namespace fs = std::filesystem;
+using namespace simd_lens;
+
+namespace {
+
+constexpr int kExitOk = 0;
+constexpr int kExitInputError = 1;
+constexpr int kExitOutputError = 2;
+
+constexpr std::string_view kUsage =
+    R"(Usage: simd-lens-cli --workspace <dir> --build-dir <dir> [options]
+
+Options:
+  --workspace <dir>      Workspace root; output keys are relative to it.
+  --build-dir <dir>      Directory searched recursively for *.opt.yaml.
+  --vtune-csv <file>     VTune hotspots CSV (source-line grouping). [M2]
+  --output <file>        Output JSON (default: <build-dir>/simd-lens.json).
+  --include-external     Also emit files outside the workspace.
+  --clean-yaml           Skip and delete stale *.opt.yaml files.
+  --help                 Show this help.
+  --version              Show the version.
+)";
+
+template <class... Args>
+void log(std::format_string<Args...> fmt, Args&&... args) {
+    const std::string s = std::format(fmt, std::forward<Args>(args)...) + "\n";
+    std::fwrite(s.data(), 1, s.size(), stderr);
+}
+
+struct Options {
+    std::string workspace;
+    std::string build_dir;
+    std::optional<std::string> vtune_csv;
+    std::optional<std::string> output;
+    bool include_external = false;
+    bool clean_yaml = false;
+};
+
+// Returns nullopt and sets exit_code when the program should stop.
+std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
+    Options o;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        std::string_view a = args[i];
+        std::optional<std::string_view> inline_value;
+        if (const auto eq = a.find('='); a.starts_with("--") && eq != std::string_view::npos) {
+            inline_value = a.substr(eq + 1);
+            a = a.substr(0, eq);
+        }
+        const auto value = [&]() -> std::optional<std::string> {
+            if (inline_value) return std::string(*inline_value);
+            if (i + 1 < args.size()) return std::string(args[++i]);
+            log("error: {} requires a value", a);
+            return std::nullopt;
+        };
+        if (a == "--help" || a == "-h") {
+            std::fwrite(kUsage.data(), 1, kUsage.size(), stdout);
+            exit_code = kExitOk;
+            return std::nullopt;
+        }
+        if (a == "--version") {
+            std::puts(std::string(kGeneratorName).c_str());
+            exit_code = kExitOk;
+            return std::nullopt;
+        }
+        if (a == "--include-external") {
+            o.include_external = true;
+        } else if (a == "--clean-yaml") {
+            o.clean_yaml = true;
+        } else if (a == "--workspace" || a == "--build-dir" || a == "--vtune-csv" ||
+                   a == "--output") {
+            auto v = value();
+            if (!v) {
+                exit_code = kExitInputError;
+                return std::nullopt;
+            }
+            if (a == "--workspace") o.workspace = std::move(*v);
+            if (a == "--build-dir") o.build_dir = std::move(*v);
+            if (a == "--vtune-csv") o.vtune_csv = std::move(*v);
+            if (a == "--output") o.output = std::move(*v);
+        } else {
+            log("error: unknown option '{}'\n\n{}", a, kUsage);
+            exit_code = kExitInputError;
+            return std::nullopt;
+        }
+    }
+    if (o.workspace.empty() || o.build_dir.empty()) {
+        log("error: --workspace and --build-dir are required\n\n{}", kUsage);
+        exit_code = kExitInputError;
+        return std::nullopt;
+    }
+    return o;
+}
+
+std::optional<std::string> read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return std::move(ss).str();
+}
+
+// §5.6: stale when no sibling object exists, or the object is more than
+// one second newer than the record.
+bool is_stale_record(const fs::path& yaml) {
+    const std::string name = path::from_fs(yaml.filename());
+    const std::string stem = name.substr(0, name.size() - std::string_view(".opt.yaml").size());
+    std::error_code ec;
+    const auto yaml_time = fs::last_write_time(yaml, ec);
+    if (ec) return false;
+    for (const char* ext : {".o", ".obj"}) {
+        const fs::path obj = yaml.parent_path() / path::to_fs(stem + ext);
+        const auto obj_time = fs::last_write_time(obj, ec);
+        if (ec) continue;
+        return obj_time - yaml_time > std::chrono::seconds(1);
+    }
+    return true;
+}
+
+std::string now_iso8601() {
+    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    return std::format("{:%FT%TZ}", now);
+}
+
+bool write_atomically(const fs::path& out, std::string_view content) {
+    std::error_code ec;
+    if (out.has_parent_path()) fs::create_directories(out.parent_path(), ec);
+    fs::path tmp = out;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!f) return false;
+    }
+    fs::rename(tmp, out, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+int run(const Options& opt) {
+    PathResolver resolver(opt.workspace, opt.build_dir);
+    const fs::path build_dir = path::to_fs(resolver.build_dir());
+    std::error_code ec;
+    if (!fs::is_directory(build_dir, ec)) {
+        log("error: build directory not found: {}", resolver.build_dir());
+        return kExitInputError;
+    }
+    if (!fs::is_directory(path::to_fs(resolver.workspace()), ec)) {
+        log("error: workspace not found: {}", resolver.workspace());
+        return kExitInputError;
+    }
+    if (opt.vtune_csv) {
+        log("warning: --vtune-csv is not supported yet (Milestone 2); ignoring it");
+    }
+
+    // Collect records.
+    std::vector<fs::path> yamls;
+    std::vector<fs::path> stale;
+    for (auto it = fs::recursive_directory_iterator(
+             build_dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        if (!path::from_fs(it->path().filename()).ends_with(".opt.yaml")) continue;
+        if (opt.clean_yaml && is_stale_record(it->path())) {
+            stale.push_back(it->path());
+        } else {
+            yamls.push_back(it->path());
+        }
+    }
+    if (ec) log("warning: error while scanning {}: {}", resolver.build_dir(), ec.message());
+
+    // Parse and normalize.
+    std::vector<RawRemark> remarks;
+    std::unordered_map<std::string, std::string> key_to_abs;
+    std::size_t dropped_external = 0;
+    for (const auto& y : yamls) {
+        const auto text = read_file(y);
+        if (!text) {
+            log("warning: cannot read {}", path::from_fs(y));
+            continue;
+        }
+        const std::string yaml_dir =
+            path::lexically_normal(path::to_host_form(path::from_fs(y.parent_path()), kWindowsHost));
+        for (RawRemark& r : parse_opt_yaml(*text)) {
+            const std::string& abs = resolver.resolve(r.file, yaml_dir);
+            auto key = resolver.workspace_key(abs);
+            if (!key) {
+                if (!opt.include_external) {
+                    ++dropped_external;
+                    continue;
+                }
+                key = abs;
+            }
+            key_to_abs.try_emplace(*key, abs);
+            r.file = std::move(*key);
+            remarks.push_back(std::move(r));
+        }
+    }
+
+    Report report;
+    report.generated_at = now_iso8601();
+    report.workspace_root = resolver.workspace();
+    report.vtune_available = false;
+    std::size_t entries = 0;
+    for (auto& [key, list] : aggregate(remarks)) {
+        FileEntry& fe = report.files[key];
+        fe.hash = hash_file(path::to_fs(key_to_abs.at(key)));
+        entries += list.size();
+        fe.remarks = std::move(list);
+    }
+
+    const fs::path out = opt.output ? path::to_fs(resolver.normalize_input(*opt.output))
+                                    : build_dir / "simd-lens.json";
+    if (!write_atomically(out, to_json(report))) {
+        log("error: cannot write {}", path::from_fs(out));
+        return kExitOutputError;
+    }
+
+    for (const auto& s : stale) {
+        fs::remove(s, ec);
+        if (ec) log("warning: cannot delete stale record {}: {}", path::from_fs(s), ec.message());
+    }
+
+    log("simd-lens: {} record file(s), {} remark(s) -> {} entr{} in {} file(s){}{} -> {}",
+        yamls.size(), remarks.size(), entries, entries == 1 ? "y" : "ies", report.files.size(),
+        dropped_external ? std::format(", {} external remark(s) skipped", dropped_external) : "",
+        stale.empty() ? "" : std::format(", {} stale record(s) deleted", stale.size()),
+        path::from_fs(out));
+    return kExitOk;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int exit_code = kExitOk;
+    const auto opt = parse_args(std::span(argv, static_cast<std::size_t>(argc)), exit_code);
+    if (!opt) return exit_code;
+    return run(*opt);
+}

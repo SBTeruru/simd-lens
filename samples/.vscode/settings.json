@@ -1,0 +1,5 @@
+{
+  // samples/ is opened on its own in the Extension Development Host (F5);
+  // the CMake build writes the report to the repository's build/ directory.
+  "simdLens.jsonPath": "${workspaceFolder}/../build/simd-lens.json"
+}

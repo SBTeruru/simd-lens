@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.28)
+project(simd_lens VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(SIMD_LENS_BUILD_TESTS "Build the simd-lens-cli unit tests" ON)
+
+# Samples need an LLVM-based compiler that supports -fsave-optimization-record.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|IntelLLVM")
+  set(_simd_lens_samples_default ON)
+else()
+  set(_simd_lens_samples_default OFF)
+endif()
+option(SIMD_LENS_BUILD_SAMPLES "Build samples/ with optimization records and run simd-lens-cli after the build"
+       ${_simd_lens_samples_default})
+
+# ---------------------------------------------------------------------------
+# simd-lens-cli
+# ---------------------------------------------------------------------------
+add_library(simd_lens_core STATIC
+  cli/src/aggregator.cpp
+  cli/src/hash.cpp
+  cli/src/path_normalizer.cpp
+  cli/src/schema.cpp
+  cli/src/yaml_parser.cpp
+)
+target_include_directories(simd_lens_core PUBLIC cli/include)
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(simd_lens_core PUBLIC /W4 /utf-8)
+else()
+  target_compile_options(simd_lens_core PUBLIC -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(simd-lens-cli cli/src/main.cpp)
+target_link_libraries(simd-lens-cli PRIVATE simd_lens_core)
+
+if(SIMD_LENS_BUILD_TESTS)
+  enable_testing()
+  add_executable(simd-lens-tests cli/tests/test_main.cpp)
+  target_link_libraries(simd-lens-tests PRIVATE simd_lens_core)
+  add_test(NAME simd-lens-tests COMMAND simd-lens-tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# samples: compiled with optimization records; simd-lens.json is regenerated
+# after every build (docs/SPECIFICATION.md §7).
+# ---------------------------------------------------------------------------
+if(SIMD_LENS_BUILD_SAMPLES)
+  add_executable(vector_bench samples/vector_bench.cpp)
+  target_compile_options(vector_bench PRIVATE
+    -O3 -march=native -gline-tables-only -fsave-optimization-record=yaml)
+  add_dependencies(vector_bench simd-lens-cli)
+  add_custom_command(TARGET vector_bench POST_BUILD
+    COMMAND simd-lens-cli
+            --workspace "${CMAKE_SOURCE_DIR}"
+            --build-dir "${CMAKE_BINARY_DIR}"
+            --clean-yaml
+    COMMENT "simd-lens: updating ${CMAKE_BINARY_DIR}/simd-lens.json"
+    VERBATIM)
+endif()

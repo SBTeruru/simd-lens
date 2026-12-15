@@ -1,0 +1,114 @@
+{
+  "name": "simd-lens",
+  "displayName": "SIMD Lens",
+  "description": "Shows which loops the compiler vectorized, and which hot loops it did not, right in the editor.",
+  "version": "0.1.0",
+  "publisher": "sbteruru",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "SIMD Lens",
+      "properties": {
+        "simdLens.jsonPath": {
+          "type": "string",
+          "default": "${workspaceFolder}/build/simd-lens.json",
+          "scope": "resource",
+          "markdownDescription": "Path of the `simd-lens.json` written by `simd-lens-cli`. `${workspaceFolder}` is supported."
+        },
+        "simdLens.hotspotThresholdPercent": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 100,
+          "markdownDescription": "Minimum CPU time share (%) at which a missed or partial vectorization is shown as `critical`."
+        },
+        "simdLens.hideColdWarnings": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "When VTune data is available, hide `warning` markers below the hotspot threshold."
+        },
+        "simdLens.showSlpMissed": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Show `slp-vectorizer` missed remarks. Clang emits one for nearly every non-vectorized line, so they are hidden by default."
+        },
+        "simdLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show SIMD Lens markers."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "simdLens.toggle",
+        "title": "Toggle Markers",
+        "category": "SIMD Lens"
+      },
+      {
+        "command": "simdLens.refresh",
+        "title": "Reload simd-lens.json",
+        "category": "SIMD Lens"
+      },
+      {
+        "command": "simdLens.showHotspots",
+        "title": "Show Missed Vectorizations",
+        "category": "SIMD Lens"
+      }
+    ],
+    "colors": [
+      {
+        "id": "simdLens.goodBackground",
+        "description": "Background of lines whose loop was vectorized.",
+        "defaults": { "dark": "#2ea04326", "light": "#2ea0431f", "highContrast": "#2ea04340", "highContrastLight": "#2ea04340" }
+      },
+      {
+        "id": "simdLens.warningBackground",
+        "description": "Background of lines whose vectorization was missed (not hot).",
+        "defaults": { "dark": "#d2992233", "light": "#d299222b", "highContrast": "#d2992250", "highContrastLight": "#d2992250" }
+      },
+      {
+        "id": "simdLens.criticalBackground",
+        "description": "Background of hot lines whose vectorization was missed.",
+        "defaults": { "dark": "#f8514940", "light": "#f8514933", "highContrast": "#f8514960", "highContrastLight": "#f8514960" }
+      },
+      {
+        "id": "simdLens.staleGoodBackground",
+        "description": "Background of vectorized lines when the source changed after the build.",
+        "defaults": { "dark": "#2ea0430d", "light": "#2ea0430d", "highContrast": "#2ea04320", "highContrastLight": "#2ea04320" }
+      },
+      {
+        "id": "simdLens.staleWarningBackground",
+        "description": "Background of missed lines when the source changed after the build.",
+        "defaults": { "dark": "#d299220f", "light": "#d299220f", "highContrast": "#d2992226", "highContrastLight": "#d2992226" }
+      },
+      {
+        "id": "simdLens.staleCriticalBackground",
+        "description": "Background of hot missed lines when the source changed after the build.",
+        "defaults": { "dark": "#f8514914", "light": "#f8514914", "highContrast": "#f8514930", "highContrastLight": "#f8514930" }
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "tsc -p . && node --test out/test/",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.90.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,331 @@
+# simd-lens 技術仕様書
+
+## 1. 概要
+`simd-lens` は、C++コンパイラ（Clang / Intel `icpx`）が出力する最適化レコード（`*.opt.yaml`）と、Intel VTune Profiler のホットスポット解析結果（CSV）を統合し、VS Code のエディタ上に **「SIMD化の成否」と「実行コストの重み付け」を可視化する** 開発者向けツールである。表示はビルド（およびプロファイル）完了ごとに自動更新される。
+
+### 解決する課題
+* コンパイラの `-Rpass` ログは情報量が多すぎ、実行時間のほとんどを占めないコールドコードの警告がノイズになる。
+* VTune や Intel Advisor は重い専用GUIを開く必要があり、コーディング〜ビルドの高速なイテレーションの中で手軽に確認しづらい。
+* 本ツールは **「CPU時間を消費しているのにSIMD化に失敗しているループ」** をエディタ上で即座に特定できるようにする。
+
+---
+
+## 2. システムアーキテクチャ
+
+解析処理の高速化（大規模プロジェクトでの数MB〜数十MBのYAMLパース）とエディタUIの応答性を両立するため、**C++23製の解析CLI (`simd-lens-cli`)** と **TypeScript製のVS Code拡張 (`simd-lens-ext`)** の2層構成をとる。
+
+責務分離の原則: **CLI は「事実（生データ）」のみを出力し、「判定（severity）」と「集計（summary）」は拡張側が設定閾値に基づいて動的に行う。** これにより閾値変更時に再ビルド・CLI再実行が不要になる。
+
+```text
+[Build & Profile Artifacts]
+  ├── build/**/*.opt.yaml   (Clang / icpx -fsave-optimization-record=yaml)
+  └── vtune_report.csv      (vtune -report hotspots -group-by=source-line -format=csv)
+                                    │
+                                    ▼
+[1. simd-lens-cli (C++23)]
+  ・YAML / CSV の高速パース
+  ・WSL2 (/mnt/c/...) ⇔ Windows (C:\...) パス正規化 & ワークスペース相対パス変換
+  ・!Analysis レコードの missed レコードへの紐付け、同一行イベントの集約
+  ・ソース簡易字句走査によるループ行範囲の特定と VTune CPU時間の範囲合算 (M2)
+  ・ソースファイルの軽量ハッシュ算出
+  ・統一JSON (`build/simd-lens.json`) の出力（生データのみ）
+                                    │
+                                    ▼
+[2. simd-lens-ext (VS Code Extension / TypeScript)]
+  ・`simd-lens.json` を FileSystemWatcher で監視
+  ・severity 判定・サマリー集計（設定閾値に基づく動的計算）
+  ・TextEditorDecorationType による行背景・ガターアイコン描画
+  ・ソースハッシュ照合による古いデータの検出、編集中の行番号追従
+  ・HoverProvider による詳細メッセージ・SIMD幅・VTune統計のツールチップ表示
+```
+
+---
+
+## 3. リポジトリ構成（モノレポ）
+
+```text
+simd-lens/
+├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
+├── CMakePresets.json           # Clang / icpx 向けプリセット
+├── cli/                        # C++23 解析エンジン
+│   ├── include/simd_lens/
+│   │   ├── schema.hpp          # 出力JSONデータ構造・JSONシリアライザ
+│   │   ├── yaml_parser.hpp     # .opt.yaml パーサー
+│   │   ├── aggregator.hpp      # !Analysis 紐付け・同一行集約
+│   │   ├── vtune_parser.hpp    # VTune CSV パーサー (M2)
+│   │   ├── loop_scanner.hpp    # ループ行範囲の簡易字句走査 (M2)
+│   │   ├── hash.hpp            # FNV-1a ハッシュ
+│   │   └── path_normalizer.hpp # WSL2/Windows パス正規化
+│   ├── src/
+│   │   ├── *.cpp
+│   │   └── main.cpp
+│   └── tests/                  # CLI 単体テスト (CTest)
+├── extension/                  # VS Code 拡張機能
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── media/                  # ガターアイコン (SVG)
+│   └── src/
+│       ├── extension.ts        # エントリポイント・コマンド・ステータスバー
+│       ├── model.ts            # JSON読込・Watcher管理・ハッシュ照合・行番号追従
+│       ├── decorator.ts        # エディタ装飾・色分けロジック
+│       ├── hover.ts            # ホバーツールチップ生成
+│       ├── settings.ts         # 設定値の読み出し
+│       ├── schema.ts           # JSONスキーマ型・検証 (vscode 非依存)
+│       ├── severity.ts         # severity 判定・サマリー集計 (vscode 非依存)
+│       ├── paths.ts            # パス正規化 (vscode 非依存)
+│       ├── tracking.ts         # ソースハッシュ・行番号シフト (vscode 非依存)
+│       └── test/               # vscode 非依存モジュールの単体テスト (node --test)
+├── samples/                    # テスト・動作確認用 C++ サンプル & サンプル出力
+│   └── vector_bench.cpp
+└── docs/
+    └── SPECIFICATION.md
+```
+
+---
+
+## 4. データ仕様
+
+### 4.1 入力データ1: コンパイラ最適化レコード (`*.opt.yaml`)
+* **生成オプション**: `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`
+  * `-c foo.cpp -o foo.cpp.o` の場合、レコードはオブジェクトと同じディレクトリに `foo.cpp.opt.yaml` として出力される。
+* **形式**: YAML マルチドキュメント。各ドキュメントは `--- !<Tag>` で始まり `...` で終わる。
+  ```yaml
+  --- !Passed
+  Pass:            loop-vectorize
+  Name:            Vectorized
+  DebugLoc:        { File: src/solver.cpp, Line: 42, Column: 0 }
+  Function:        '_Z5solvePfS_i'
+  Args:
+    - String:          'vectorized loop (vectorization width: '
+    - VectorizationFactor: '8'
+    - String:          ', interleaved count: '
+    - InterleaveCount: '2'
+    - String:          ')'
+  ...
+  ```
+* **抽出対象 Pass**:
+  * `loop-vectorize`（ループのベクトル化）
+  * `slp-vectorizer`（ストレートラインコードのベクトル化）
+  * それ以外の Pass（`gvn`, `asm-printer` 等）のドキュメントは読み飛ばす。
+* **成否判定**: `Name`（`Vectorized`, `MissedDetails`, `CantIdentifyArrayBounds` 等の個別リマーク名）ではなく、**YAML タグ**で判定する。
+  * `!Passed` → `vectorized`
+  * `!Missed` → `missed`
+  * `!Analysis` → 単独のイベントにはせず、§5.3 のルールで `missed` レコードの理由として紐付ける。
+  * その他のタグ（`!AnalysisFPCommute` 等）は `!Analysis` と同様に扱う。
+* **抽出フィールド**:
+  * `Pass`: パス名
+  * `Name`: リマーク名（参考情報）
+  * `DebugLoc`: `{ File, Line, Column }`。`DebugLoc` を持たないドキュメントは捨てる。
+    * `-gline-tables-only` では `Column` は常に `0` になる。
+    * `File` はコンパイル時のカレントディレクトリからの相対パスで記録されることがある（§5.1 参照）。
+  * `Function`: マングル名（§5.3 の紐付け判定に使用）
+  * `Args`: メッセージ構築用配列。各要素の値を順に連結して1行のメッセージを作る。
+    * `VectorizationFactor` → `vector_width`、`InterleaveCount` → `interleave_count`
+    * 要素内のネストした `DebugLoc` はメッセージ連結の対象外。
+* **スカラー表記**: プレーン、シングルクォート（`''` でエスケープ）、ダブルクォート（`\n` 等のエスケープ）に対応する。
+
+### 4.2 入力データ2: VTune ホットスポット CSV（オプション, M2）
+* **生成コマンド**:
+  ```bash
+  vtune -report hotspots -r <result_dir> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv
+  ```
+* **抽出フィールド**:
+  * `Source File`
+  * `Source Line`
+  * `CPU Time`（秒）
+  * `CPI Rate`（**列が存在する場合のみ**パース。無ければ `null`）
+* **`cpu_time_percent` は CSV の列に依存せず、CLI が「CSV 全行の `CPU Time` 合計」に対する割合として算出する。**
+* 列名・単位の最終確認は M2 実装時に実機の CSV サンプルで行う。
+
+### 4.3 中間出力フォーマット (`simd-lens.json`)
+CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。**判定結果（`severity`）と集計（`summary`）は含めない。**
+
+```json
+{
+  "version": 1,
+  "generator": "simd-lens-cli 0.1.0",
+  "generated_at": "2026-12-15T16:45:00Z",
+  "workspace_root": "/home/user/projects/target-repo",
+  "vtune_available": true,
+  "files": {
+    "src/solver.cpp": {
+      "hash": "fnv1a32:9f3c2b1a",
+      "remarks": [
+        {
+          "line": 42,
+          "column": 0,
+          "end_line": 50,
+          "status": "vectorized",
+          "pass": "loop-vectorize",
+          "vector_width": 8,
+          "interleave_count": 2,
+          "instances": { "vectorized": 1, "missed": 0 },
+          "messages": [
+            "vectorized loop (vectorization width: 8, interleaved count: 2)"
+          ],
+          "vtune": {
+            "cpu_time_sec": 1.42,
+            "cpu_time_percent": 38.5,
+            "cpi_rate": 0.41
+          }
+        },
+        {
+          "line": 87,
+          "column": 0,
+          "end_line": 95,
+          "status": "missed",
+          "pass": "loop-vectorize",
+          "vector_width": null,
+          "interleave_count": null,
+          "instances": { "vectorized": 0, "missed": 1 },
+          "messages": [
+            "loop not vectorized",
+            "loop not vectorized: cannot identify array bounds"
+          ],
+          "vtune": null
+        }
+      ]
+    }
+  }
+}
+```
+
+| フィールド | 型 | 説明 |
+| :--- | :--- | :--- |
+| `version` | `int` | スキーマバージョン。現行 `1`。 |
+| `vtune_available` | `bool` | VTune CSV を入力したか。拡張の `hideColdWarnings` 判定に使う。 |
+| `files` のキー | `string` | ワークスペース相対パス（`/` 区切り）。`--include-external` 時のワークスペース外ファイルは正規化済み絶対パス。 |
+| `hash` | `string` | ソースファイルの `fnv1a32:<8桁hex>`（§5.5）。読めない場合 `null`。 |
+| `line` / `column` | `int` | 1 始まり。`column` は `0` = 不明。 |
+| `end_line` | `int \| null` | ループの終了行（§5.4）。`slp-vectorizer`、または特定不能の場合 `null`。M1 では常に `null`。 |
+| `status` | `"vectorized" \| "missed" \| "partial"` | §5.3 の集約結果。 |
+| `vector_width` / `interleave_count` | `int \| null` | `vectorized` インスタンスの最大値。`slp-vectorizer` および `missed` のみの場合は `null`。 |
+| `instances` | `object` | 集約された `!Passed` / `!Missed` レコード数。 |
+| `messages` | `string[]` | 重複排除済みメッセージ（出現順）。`!Analysis` 由来の理由を含む。 |
+| `vtune` | `object \| null` | VTune データ。対応データが無い、または VTune 未入力の場合 `null`。`cpi_rate` は `number \| null`。 |
+
+* JSON は一時ファイルへ書き込んだ後にリネームして置き換える（拡張が書きかけのファイルを読まないようにするため）。
+
+---
+
+## 5. コアロジック仕様
+
+### 5.1 パス正規化 (`path_normalizer`)
+WSL2 環境でコンパイル・VTune計測を行い、Windows 側の VS Code (Remote - WSL) で閲覧するケースに対応するため、**文字列ベースの変換を優先**し、以下の順で正規化する。
+1. バックスラッシュ `\` を `/` に統一。
+2. CLI 実行ホストの形式へ変換する。Windows ホストでは `/mnt/<drive>/...` → `<DRIVE>:/...`、POSIX ホストでは `<drive>:/...` → `/mnt/<drive>/...`。ドライブレターは Windows 形式で大文字に統一する。
+3. 相対パス（`DebugLoc.File` がコンパイル時カレントディレクトリ基準の場合）は、`--build-dir` → `--workspace` → `.opt.yaml` のあるディレクトリの順に基準ディレクトリを試し、最初に実在したものを採用する。いずれも実在しなければ `--build-dir` 基準とする。
+4. 字句的に `.` / `..` / 重複 `/` を解決する（ファイルシステムにアクセスしない）。
+5. **実在するパスに限り** `std::filesystem::weakly_canonical` を適用してシンボリックリンクを解決する。
+6. `workspace_root` 配下のファイルであればワークスペースルートからの相対パス（例: `src/solver.cpp`）をキーとして格納する。Windows ホストでは配下判定を大文字小文字を区別せずに行う。
+7. **ワークスペース外のファイル（システムヘッダ等）はデフォルトで出力から除外**する。`--include-external` 指定時のみ、正規化済み絶対パスをキーとして出力する。
+
+### 5.2 重要度（`severity`）判定ルール（拡張側で計算）
+VS Code拡張側の描画色およびフィルタリングを決定するロジック。閾値 `T` は `simdLens.hotspotThresholdPercent`（デフォルト `5.0`）。
+
+| ステータス (`status`) | VTune CPU時間割合 (`cpu_time_percent`) | 判定 (`severity`) | エディタ表示スタイル |
+| :--- | :--- | :--- | :--- |
+| `missed` / `partial` | `>= T`（ホットスポット） | **`critical`** | 赤系ハイライト + 警告アイコン（最優先修正対象） |
+| `missed` / `partial` | `< T` または VTuneデータなし | **`warning`** | 黄/橙系ハイライト（静的なSIMD化失敗） |
+| `vectorized` | 任意 | **`good`** | 緑系ハイライト（SIMD化成功） |
+
+* **サマリー集計**（ベクトル化数・失敗数・critical 数など）も拡張側で同じ閾値を使って計算する。
+* 同一行に複数 pass のエントリがある場合、表示色は `critical` > `warning` > `good` の最も重いものを採り、ホバーには全エントリを列挙する。
+* `slp-vectorizer` の `missed` は Clang がほぼ全ての非ベクトル化コード行に出力しノイズが大きいため、**デフォルトでは表示しない**（`simdLens.showSlpMissed` で表示可能）。
+
+### 5.3 `!Analysis` の紐付けと同一行のイベント集約
+1. **`!Analysis` の紐付け**: 各 `!Analysis` レコードは、同一 pass の `!Missed` レコードのうち以下の優先順で最初に見つかったものの `messages` に結合する。
+   1. 同一ファイル・同一行
+   2. 同一ファイル・同一関数（`Function`）内で、行番号が Analysis 以下の最も近い行（ループ本体内の命令を指す Analysis を、ループ先頭行の Missed に紐付けるため）
+   3. 同一ファイル・同一関数内で最も行番号が近いもの
+   * 紐付け先が見つからない `!Analysis` は捨てる。
+2. **同一行の集約**: 集約キーは **(ファイル, 行, pass)** とする（同じ行で `loop-vectorize` の成功と `slp-vectorizer` の失敗が同時に出るのは普通であり、これを `partial` と誤判定しないため）。テンプレート展開・ループのバージョニング・複数翻訳単位からのヘッダ取り込み等で同一キーに複数レコードが紐づく場合：
+   * 全て `!Passed` → `vectorized`、全て `!Missed` → `missed`、混在 → **`partial`**（テンプレートインスタンスの一部だけが失敗していることを示す）。
+   * `messages` は全インスタンスの理由を出現順に重複排除してリスト化する。
+   * `vector_width` / `interleave_count` は `vectorized` インスタンスの最大値。`column` は最小値（`0` を除く）。
+   * `instances` に `!Passed` / `!Missed` の件数を記録する。
+
+### 5.4 ループ行範囲の特定と VTune 結合 (M2)
+`loop-vectorize` の `DebugLoc` はループ先頭（`for` / `while` / `do` の行）を指すのに対し、VTune の CPU 時間はループ本体の各行に計上されるため、行の完全一致では結合できない。CLI は以下を行う。
+1. 対象ソースを簡易字句走査し、コメント（`//`, `/* */`）・文字列/文字リテラル（raw string を含む）・プリプロセッサ行をスキップする。
+2. 指定行以降で最初に現れるループキーワード（`for` / `while` / `do`）を起点に、
+   * `for` / `while`: 条件部の `( ... )` の対応を取り、続く本体が `{` なら対応する `}` の行、単文ならその文を終える `;` の行を `end_line` とする（ネストしたループ・`if` 等の単文も再帰的に辿る）。
+   * `do`: 本体の終端後に続く `while ( ... ) ;` の行を `end_line` とする。
+3. ループ範囲 `[line, end_line]` 内の VTune `CPU Time` を合算し、`cpu_time_percent` を算出する。範囲を特定できない場合は `line` 単独で結合する。
+4. `slp-vectorizer` のエントリは行の完全一致で結合する。
+
+### 5.5 ソースハッシュと行ずれ対策
+* CLI は各ソースファイルのバイト列（先頭の UTF-8 BOM を除く）の **FNV-1a 32bit** ハッシュを `hash` に格納する（`fnv1a32:<小文字8桁hex>`）。
+* 拡張はファイルを表示する際と保存時に、ディスク上の内容から同じハッシュを計算し、**不一致ならデータが古いと判断してマーカーを薄く表示（ガターアイコン・ルーラー表示なし）し、ホバーとステータスバーで警告する。** 保存のたびにポップアップ通知が出るのを避けるため、通知ダイアログは使わない。
+* エディタで編集中は `onDidChangeTextDocument` で変更範囲の前後の行数差分を各エントリの行番号に反映し、デコレーション位置を追従させる。追従は再読み込み（JSON 更新）時にリセットされる。
+
+### 5.6 古い `.opt.yaml` の掃除 (`--clean-yaml`)
+ソースの削除・リネームや、ビルドオプションの変更でレコード出力をやめた翻訳単位の `.opt.yaml` はビルドディレクトリに残り続け、古い結果を表示してしまう。`--clean-yaml` 指定時、CLI は以下に該当する `.opt.yaml` を **古いレコード** とみなして読み取り対象から除外し、処理完了後に削除する。
+* 対応するオブジェクトファイル（`foo.cpp.opt.yaml` に対する `foo.cpp.o` / `foo.cpp.obj`）が存在しない。
+* 対応するオブジェクトファイルの更新時刻が `.opt.yaml` より **1秒を超えて** 新しい（＝レコードを出力せずに再コンパイルされた）。通常のコンパイルでは `.opt.yaml` はオブジェクトと同時かわずかに後に確定するため、許容幅を設けて誤判定を防ぐ。
+
+最新のレコードは削除しない（インクリメンタルビルドでは再コンパイルされない翻訳単位のレコードが再生成されないため）。
+
+---
+
+## 6. VS Code 拡張機能 UI/UX 仕様
+
+### 6.1 設定項目 (`contributes.configuration`)
+* `simdLens.jsonPath`: 監視する `simd-lens.json` のパス（デフォルト: `${workspaceFolder}/build/simd-lens.json`）
+* `simdLens.hotspotThresholdPercent`: `critical` と判定する最小CPU時間割合（デフォルト: `5.0`）
+* `simdLens.hideColdWarnings`: `true` の場合、VTuneデータが存在する状態（`vtune_available: true`）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
+* `simdLens.showSlpMissed`: `slp-vectorizer` の `missed` を表示する（デフォルト: `false`）
+* `simdLens.enabled`: マーキング表示のON/OFFトグル（デフォルト: `true`）
+
+### 6.2 コマンド (`contributes.commands`)
+* `simdLens.toggle`: マーカー表示の切り替え
+* `simdLens.refresh`: `simd-lens.json` の強制再読み込み
+* `simdLens.showHotspots`: 検出された `critical` / `warning` 箇所をクイックピック一覧（M1）／「問題（Problems）」パネル（M2）に表示してジャンプ
+
+### 6.3 ホバー表示内容
+マーカーの付いた行の **ループキーワード（`for` / `while` / `do`、コメント・文字列内を除く最初のもの）** にマウスカーソルを合わせると、Markdown形式で以下を表示する。キーワードの無い行（`slp-vectorizer` の行など）では行の最初のトークンを対象とする。行全体を対象にしないのは、同じ行の変数などに対する言語サーバー（clangd 等）のホバーと重ならないようにするためである。同一行に複数 pass のエントリがあれば全て表示する：
+* **ステータスバッジ**: `✅ Vectorized (Width: 8, Interleave: 2)`、`⚠️ Partially Vectorized (1/2 instances)` または `❌ Missed Vectorization`
+* **VTune プロファイル情報**（存在時）: `CPU Time: 2.10s (56.9%) | CPI: 1.15`
+* **コンパイラ解析理由**: 箇条書きで原因とヒントを表示
+* **古いデータの警告**（ハッシュ不一致時）: 「ソースがビルド後に変更されています。再ビルドしてください」
+
+---
+
+## 7. CLI インターフェース仕様
+
+```bash
+simd-lens-cli \
+  --workspace /path/to/repo \
+  --build-dir /path/to/repo/build \
+  [--vtune-csv /path/to/repo/build/hotspots.csv] \
+  [--output /path/to/repo/build/simd-lens.json] \
+  [--include-external] \
+  [--clean-yaml]
+```
+* `--build-dir` 以下を再帰的に探索し、全ての `*.opt.yaml` を読み込む。
+* `--output` 省略時は `<build-dir>/simd-lens.json`。
+* `--vtune-csv` は省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`vtune_available: false`）。
+* `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
+* `--clean-yaml`: 古い `.opt.yaml` を除外・削除する（§5.6）。
+* 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
+* CMake の `POST_BUILD` カスタムコマンドとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される（`POST_BUILD` は対象ターゲットが再リンクされたときのみ実行される）。
+  ```cmake
+  add_custom_command(TARGET my_app POST_BUILD
+    COMMAND simd-lens-cli --workspace "${CMAKE_SOURCE_DIR}" --build-dir "${CMAKE_BINARY_DIR}" --clean-yaml
+    VERBATIM)
+  ```
+
+---
+
+## 8. 開発マイルストーン
+
+* **Milestone 1 (MVP - 静的解析表示)**
+  * `simd-lens-cli`: 軽量カスタム `.opt.yaml` パーサー、`!Analysis` 紐付け・同一行集約、パス正規化、ソースハッシュ、`--include-external` / `--clean-yaml`、`simd-lens.json` 出力の実装。
+  * `simd-lens-ext`: `FileSystemWatcher`、緑/黄の行ハイライト、`HoverProvider`、ハッシュ照合による古いデータ表示、編集中の行番号追従の実装。
+  * `samples/vector_bench.cpp` で Clang / `icpx` 両方の出力が正しくマーキングされることを確認。
+* **Milestone 2 (VTune 連携・ヒートマップ化)**
+  * `simd-lens-cli`: VTune `hotspots.csv` パーサー、ループ行範囲の字句走査（§5.4）と範囲合算による結合の実装。
+  * `simd-lens-ext`: `critical`（赤ハイライト）表示、`hideColdWarnings` 設定、Problemsパネル連携の実装。
+* **Milestone 3 (実践機能拡張)**
+  * ステータスバーへの「プロジェクト全体のSIMD化率 / ホットスポット解消率」表示。
+  * Linux `perf report` 出力のインポート対応。

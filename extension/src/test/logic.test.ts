@@ -1,0 +1,147 @@
+// Unit tests for the vscode-independent modules: node --test out/test/
+import { test } from 'node:test';
+import * as assert from 'node:assert/strict';
+import { parseReport, type RemarkEntry } from '../schema';
+import { severityOf, summarize, worst, type SeveritySettings } from '../severity';
+import { shiftLines, sourceHash, type LineChange } from '../tracking';
+import { lookupKey, resolveKey, toHostForm } from '../paths';
+import { hoverAnchor } from '../anchor';
+
+test('hoverAnchor picks the loop keyword, else the first token', () => {
+  assert.deepEqual(hoverAnchor('    for (std::size_t i = 0; i < n; ++i) {'), { start: 4, end: 7 });
+  assert.deepEqual(hoverAnchor('    while (i < n) {'), { start: 4, end: 9 });
+  assert.deepEqual(hoverAnchor('  do {'), { start: 2, end: 4 });
+  assert.deepEqual(hoverAnchor('  } while (x);'), { start: 4, end: 9 });
+  // Keyword-like identifiers, comments and strings are not loop keywords.
+  assert.deepEqual(hoverAnchor('  for_each(v); // for'), { start: 2, end: 10 });
+  assert.deepEqual(hoverAnchor('  log("for", x); /* while */ for (;;)'), { start: 29, end: 32 });
+  // SLP line: first token.
+  assert.deepEqual(hoverAnchor('    r[0] = p[0] * q[0] + 1.0;'), { start: 4, end: 5 });
+  assert.deepEqual(hoverAnchor('    *out = 1;'), { start: 4, end: 5 });
+  assert.equal(hoverAnchor('   // only a comment'), undefined);
+  assert.equal(hoverAnchor(''), undefined);
+});
+
+const defaults: SeveritySettings = { hotspotThresholdPercent: 5, hideColdWarnings: false, showSlpMissed: false };
+
+function remark(over: Partial<RemarkEntry>): RemarkEntry {
+  return {
+    line: 1,
+    column: 0,
+    end_line: null,
+    status: 'missed',
+    pass: 'loop-vectorize',
+    vector_width: null,
+    interleave_count: null,
+    instances: { vectorized: 0, missed: 1 },
+    messages: [],
+    vtune: null,
+    ...over,
+  };
+}
+
+const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, cpi_rate: null });
+
+test('severity follows the spec table', () => {
+  assert.equal(severityOf(remark({ status: 'vectorized', vtune: vt(90) }), defaults, true), 'good');
+  assert.equal(severityOf(remark({ vtune: vt(5) }), defaults, true), 'critical');
+  assert.equal(severityOf(remark({ status: 'partial', vtune: vt(12) }), defaults, true), 'critical');
+  assert.equal(severityOf(remark({ vtune: vt(4.99) }), defaults, true), 'warning');
+  assert.equal(severityOf(remark({}), defaults, false), 'warning');
+  assert.equal(severityOf(remark({ status: 'partial' }), defaults, false), 'warning');
+});
+
+test('hideColdWarnings only applies with VTune data', () => {
+  const s = { ...defaults, hideColdWarnings: true };
+  assert.equal(severityOf(remark({ vtune: vt(1) }), s, true), undefined);
+  assert.equal(severityOf(remark({}), s, true), undefined);
+  assert.equal(severityOf(remark({}), s, false), 'warning');
+  assert.equal(severityOf(remark({ vtune: vt(50) }), s, true), 'critical');
+});
+
+test('SLP missed is hidden unless enabled', () => {
+  const slp = remark({ pass: 'slp-vectorizer' });
+  assert.equal(severityOf(slp, defaults, false), undefined);
+  assert.equal(severityOf(slp, { ...defaults, showSlpMissed: true }, false), 'warning');
+  assert.equal(severityOf(remark({ pass: 'slp-vectorizer', status: 'vectorized' }), defaults, false), 'good');
+});
+
+test('worst and summarize', () => {
+  assert.equal(worst(['good', undefined, 'critical', 'warning']), 'critical');
+  assert.equal(worst([undefined]), undefined);
+  const s = summarize(
+    [remark({ status: 'vectorized' }), remark({ vtune: vt(30) }), remark({ status: 'partial' }), remark({ pass: 'slp-vectorizer' })],
+    defaults,
+    true,
+  );
+  assert.deepEqual(s, { vectorized: 1, missed: 1, partial: 1, critical: 1, warning: 1 });
+});
+
+test('parseReport validates and drops malformed remarks', () => {
+  const r = parseReport(
+    JSON.stringify({
+      version: 1,
+      workspace_root: 'C:/w',
+      vtune_available: false,
+      files: {
+        'a.cpp': { hash: 'fnv1a32:00000000', remarks: [{ line: 3, status: 'partial', pass: 'loop-vectorize', messages: ['m', 4] }, { line: 0, status: 'missed' }, { line: 2, status: 'bogus' }] },
+        'b.cpp': 'nope',
+      },
+    }),
+  );
+  assert.deepEqual(Object.keys(r.files), ['a.cpp']);
+  assert.equal(r.files['a.cpp'].remarks.length, 1);
+  assert.deepEqual(r.files['a.cpp'].remarks[0].messages, ['m']);
+  assert.equal(r.files['a.cpp'].remarks[0].vector_width, null);
+  assert.throws(() => parseReport('{"version": 2, "files": {}}'), /unsupported schema version/);
+});
+
+test('sourceHash matches the CLI (FNV-1a 32, BOM ignored)', () => {
+  const enc = new TextEncoder();
+  assert.equal(sourceHash(new Uint8Array()), 'fnv1a32:811c9dc5');
+  assert.equal(sourceHash(enc.encode('a')), 'fnv1a32:e40c292c');
+  assert.equal(sourceHash(enc.encode('foobar')), 'fnv1a32:bf9cf968');
+  assert.equal(sourceHash(new Uint8Array([0xef, 0xbb, 0xbf, 0x61])), 'fnv1a32:e40c292c');
+});
+
+function change(startLine: number, startCharacter: number, endLine: number, endCharacter: number, text: string): LineChange {
+  return { startLine, startCharacter, endLine, endCharacter, text };
+}
+
+test('shiftLines follows inserted and deleted lines', () => {
+  // Enter at the end of line 2: lines after 2 move down.
+  let lines = [1, 2, 5];
+  shiftLines(lines, [change(2, 10, 2, 10, '\n')]);
+  assert.deepEqual(lines, [1, 2, 6]);
+
+  // Paste two whole lines at column 0 of line 2: line 2 itself moves.
+  lines = [1, 2, 5];
+  shiftLines(lines, [change(2, 0, 2, 0, 'a\nb\n')]);
+  assert.deepEqual(lines, [1, 4, 7]);
+
+  // Delete lines 2-3 (joining into line 1's end): markers inside collapse.
+  lines = [1, 2, 3, 6];
+  shiftLines(lines, [change(1, 8, 3, 4, '')]);
+  assert.deepEqual(lines, [1, 1, 1, 4]);
+
+  // Typing inside a line changes nothing.
+  lines = [4];
+  shiftLines(lines, [change(4, 3, 4, 3, 'x')]);
+  assert.deepEqual(lines, [4]);
+
+  // Multi-cursor: two insertions in one event.
+  lines = [0, 3, 6];
+  shiftLines(lines, [change(1, 0, 1, 0, '\n'), change(4, 2, 4, 2, '\n\n')]);
+  assert.deepEqual(lines, [0, 4, 9]);
+});
+
+test('paths mirror the CLI normalizer', () => {
+  assert.equal(toHostForm('/mnt/c/code/x.cpp', true), 'C:/code/x.cpp');
+  assert.equal(toHostForm('c:\\code\\.\\a\\..\\x.cpp', true), 'C:/code/x.cpp');
+  assert.equal(toHostForm('C:/code/x.cpp', false), '/mnt/c/code/x.cpp');
+  assert.equal(resolveKey('src/a.cpp', '/mnt/c/repo', true), 'C:/repo/src/a.cpp');
+  assert.equal(resolveKey('/usr/include/x.h', '/home/u/r', false), '/usr/include/x.h');
+  assert.equal(resolveKey('src/a.cpp', 'C:/repo/', true), 'C:/repo/src/a.cpp');
+  assert.equal(lookupKey('C:/Repo/A.cpp', true), 'c:/repo/a.cpp');
+  assert.equal(lookupKey('/Repo/A.cpp', false), '/Repo/A.cpp');
+});

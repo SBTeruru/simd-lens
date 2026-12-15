@@ -1,0 +1,36 @@
+// Lightweight parser for LLVM optimization records (*.opt.yaml),
+// docs/SPECIFICATION.md §4.1. Handles only the subset LLVM emits:
+// "--- !Tag" documents with top-level "Key: scalar", a flow-map DebugLoc
+// and an Args block sequence of single-key maps.
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace simd_lens {
+
+enum class RemarkKind { Passed, Missed, Analysis };
+
+struct RawRemark {
+    RemarkKind kind = RemarkKind::Analysis;
+    std::string pass;
+    std::string name;
+    std::string file;
+    int line = 0;
+    int column = 0;
+    std::string function;
+    std::string message;  // Args values concatenated
+    std::optional<int> vector_width;
+    std::optional<int> interleave_count;
+};
+
+// Returns true for the passes simd-lens extracts (loop-vectorize, slp-vectorizer).
+bool is_target_pass(std::string_view pass);
+
+// Parses one .opt.yaml document stream. Documents of other passes and
+// documents without a DebugLoc are dropped. Malformed lines are skipped.
+std::vector<RawRemark> parse_opt_yaml(std::string_view text);
+
+}  // namespace simd_lens

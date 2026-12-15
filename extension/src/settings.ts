@@ -1,0 +1,16 @@
+import * as vscode from 'vscode';
+import type { SeveritySettings } from './severity';
+
+export interface Settings extends SeveritySettings {
+  enabled: boolean;
+}
+
+export function readSettings(scope?: vscode.ConfigurationScope): Settings {
+  const c = vscode.workspace.getConfiguration('simdLens', scope);
+  return {
+    enabled: c.get<boolean>('enabled', true),
+    hotspotThresholdPercent: c.get<number>('hotspotThresholdPercent', 5),
+    hideColdWarnings: c.get<boolean>('hideColdWarnings', false),
+    showSlpMissed: c.get<boolean>('showSlpMissed', false),
+  };
+}
