@@ -75,7 +75,7 @@ void append_remark(std::string& out, const Remark& r, std::string_view ind) {
         append_optional(out, r.profile->samples);
         out += ", \"cpi_rate\": ";
         append_optional(out, r.profile->cpi_rate);
-        out += " }";
+        out += std::format(", \"includes_callees\": {} }}", r.profile->includes_callees);
     } else {
         out += "null";
     }

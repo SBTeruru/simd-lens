@@ -43,8 +43,16 @@ Options:
   --build-dir <dir>      Directory searched recursively for *.opt.yaml and
                          *.optrpt (icx/icpx -qopt-report).
   --vtune-csv <file>     VTune hotspots CSV (source-line grouping).
+  --vtune-loops <file>   VTune top-down CSV with loops as frames
+                         (-loop-mode=loop-and-function -show-as=values):
+                         loop time including the functions the loop calls.
   --perf-report <file>   `perf report --stdio --no-children --sort srcline
-                         -F overhead,sample,srcline` output. Not with --vtune-csv.
+                         -F overhead,sample,srcline` output.
+  --perf-script <file>   `perf script -F ip,sym,srcline` of a recording made
+                         with --call-graph dwarf: line time as --perf-report,
+                         plus loop time including called functions.
+                         The perf options cannot be combined with each other
+                         or with the VTune options.
   --output <file>        Output JSON (default: <build-dir>/simd-lens.json).
   --include-external     Also emit files outside the workspace.
   --clean-yaml           Skip and delete stale *.opt.yaml / *.optrpt files.
@@ -62,7 +70,9 @@ struct Options {
     std::string workspace;
     std::string build_dir;
     std::optional<std::string> vtune_csv;
+    std::optional<std::string> vtune_loops;
     std::optional<std::string> perf_report;
+    std::optional<std::string> perf_script;
     std::optional<std::string> output;
     bool include_external = false;
     bool clean_yaml = false;
@@ -99,7 +109,8 @@ std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
         } else if (a == "--clean-yaml") {
             o.clean_yaml = true;
         } else if (a == "--workspace" || a == "--build-dir" || a == "--vtune-csv" ||
-                   a == "--perf-report" || a == "--output") {
+                   a == "--vtune-loops" || a == "--perf-report" || a == "--perf-script" ||
+                   a == "--output") {
             auto v = value();
             if (!v) {
                 exit_code = kExitInputError;
@@ -108,7 +119,9 @@ std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
             if (a == "--workspace") o.workspace = std::move(*v);
             if (a == "--build-dir") o.build_dir = std::move(*v);
             if (a == "--vtune-csv") o.vtune_csv = std::move(*v);
+            if (a == "--vtune-loops") o.vtune_loops = std::move(*v);
             if (a == "--perf-report") o.perf_report = std::move(*v);
+            if (a == "--perf-script") o.perf_script = std::move(*v);
             if (a == "--output") o.output = std::move(*v);
         } else {
             log("error: unknown option '{}'\n\n{}", a, kUsage);
@@ -116,8 +129,8 @@ std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
             return std::nullopt;
         }
     }
-    if (o.vtune_csv && o.perf_report) {
-        log("error: --vtune-csv and --perf-report cannot be used together");
+    if (int(o.vtune_csv || o.vtune_loops) + int(o.perf_report.has_value()) + int(o.perf_script.has_value()) > 1) {
+        log("error: use one profile: VTune (--vtune-csv and/or --vtune-loops), --perf-report or --perf-script");
         exit_code = kExitInputError;
         return std::nullopt;
     }
@@ -208,6 +221,32 @@ int run(const Options& opt) {
         return kExitInputError;
     }
     std::optional<ProfileTable> profile;
+    std::optional<PerfStacks> perf_stacks;
+    if (opt.perf_script) {
+        const std::string input = resolver.normalize_input(*opt.perf_script);
+        const auto text = read_file(path::to_fs(input));
+        if (!text) {
+            log("error: cannot read profile: {}", input);
+            return kExitInputError;
+        }
+        auto parsed = parse_perf_script(*text);
+        if (!parsed.stacks) {
+            log("error: {}: {}", input, parsed.error);
+            return kExitInputError;
+        }
+        perf_stacks = std::move(parsed.stacks);
+        profile = perf_stacks->self;
+        if (perf_stacks->files.empty()) {
+            log("warning: no frame of the {} perf sample(s) has a source line (build with -gline-tables-only; "
+                "if perf printed none, run perf script with PERF_CONFIG pointing to a file that sets "
+                "addr2line.style = addr2line)",
+                perf_stacks->total_samples);
+        } else if (perf_stacks->max_depth <= 1) {
+            log("warning: {} has no call stacks (record with perf record --call-graph dwarf); loop times "
+                "will not include called functions",
+                input);
+        }
+    }
     if (opt.vtune_csv || opt.perf_report) {
         const std::string input = resolver.normalize_input(opt.vtune_csv ? *opt.vtune_csv : *opt.perf_report);
         const auto text = read_file(path::to_fs(input));
@@ -227,6 +266,26 @@ int run(const Options& opt) {
                     ? " (perf printed symbol+offset: build with -gline-tables-only and add "
                       "--addr2line-style=addr2line to perf report)"
                     : "");
+        }
+    }
+    std::optional<LoopTable> loop_profile;
+    if (opt.vtune_loops) {
+        const std::string input = resolver.normalize_input(*opt.vtune_loops);
+        const auto text = read_file(path::to_fs(input));
+        if (!text) {
+            log("error: cannot read profile: {}", input);
+            return kExitInputError;
+        }
+        auto parsed = parse_vtune_loops_csv(*text);
+        if (!parsed.table) {
+            log("error: {}: {}", input, parsed.error);
+            return kExitInputError;
+        }
+        loop_profile = std::move(parsed.table);
+        if (loop_profile->loops.empty()) {
+            log("warning: {} has no \"[Loop at line N in ...]\" frames (was it reported with "
+                "-loop-mode=loop-and-function?)",
+                input);
         }
     }
 
@@ -317,6 +376,7 @@ int run(const Options& opt) {
     report.generated_at = now_iso8601();
     report.workspace_root = resolver.workspace();
     if (profile) report.profile_source = profile->source;
+    if (loop_profile) report.profile_source = "vtune";
     std::size_t entries = 0;
     for (auto& [key, list] : aggregate(remarks)) {
         FileEntry& fe = report.files[key];
@@ -331,16 +391,30 @@ int run(const Options& opt) {
     }
 
     std::string profile_note;
+    FileMatcher matcher(
+        key_to_abs, [&](std::string_view p) { return resolver.resolve(p, resolver.build_dir()); },
+        kWindowsHost);
     if (profile) {
-        const auto js = attach_profile(
-            *profile, report.files, key_to_abs,
-            [&](std::string_view p) { return resolver.resolve(p, resolver.build_dir()); }, kWindowsHost);
+        const auto js = attach_profile(*profile, report.files, matcher);
         profile_note = std::format(", {}: {} of {} row(s) matched", profile->source, js.matched_rows,
                                    profile->rows.size());
         if (js.ambiguous_rows > 0) {
             log("warning: {} {} row(s) skipped: their file name matches several source files",
                 js.ambiguous_rows, profile->source);
         }
+    }
+    if (loop_profile) {
+        const auto ls = attach_loop_totals(*loop_profile, report.files, matcher);
+        profile_note += std::format(", vtune loops: {} of {} matched", ls.matched_loops,
+                                    loop_profile->loops.size());
+        if (ls.ambiguous_loops > 0) {
+            log("warning: {} vtune loop(s) skipped: their file name matches several source files",
+                ls.ambiguous_loops);
+        }
+    }
+    if (perf_stacks) {
+        const std::size_t n = attach_stack_totals(*perf_stacks, report.files, matcher);
+        profile_note += std::format(", {} sample(s), {} loop(s) with call-stack time", perf_stacks->total_samples, n);
     }
 
     const fs::path out = opt.output ? path::to_fs(resolver.normalize_input(*opt.output))

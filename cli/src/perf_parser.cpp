@@ -1,6 +1,8 @@
 #include "simd_lens/perf_parser.hpp"
 
+#include <algorithm>
 #include <charconv>
+#include <functional>
 #include <string>
 
 namespace simd_lens {
@@ -98,6 +100,83 @@ ProfileParseResult parse_perf_report(std::string_view text) {
                 "-F overhead,sample,srcline`)"};
     }
     return {std::move(table), {}};
+}
+
+PerfStacksResult parse_perf_script(std::string_view text) {
+    PerfStacks out;
+    out.self.source = "perf";
+    std::map<std::string, std::size_t, std::less<>> file_ids;
+    std::map<SourceLoc, long long> self_counts;
+
+    std::vector<SourceLoc> locs;  // current sample
+    std::size_t frames = 0;       // frame lines of the current sample
+    std::optional<SourceLoc> leaf;  // source line of the innermost frame
+    bool after_frame = false;       // the previous line was a frame line
+    const auto flush = [&] {
+        if (frames > 0) {
+            ++out.total_samples;
+            out.max_depth = std::max(out.max_depth, frames);
+            std::sort(locs.begin(), locs.end());
+            locs.erase(std::unique(locs.begin(), locs.end()), locs.end());
+            ++out.stacks[locs];
+            if (leaf) {
+                ++self_counts[*leaf];
+            } else {
+                ++out.self.unresolved_rows;
+            }
+        }
+        locs.clear();
+        frames = 0;
+        leaf.reset();
+        after_frame = false;
+    };
+
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        auto nl = text.find('\n', pos);
+        if (nl == std::string_view::npos) nl = text.size();
+        const std::string_view raw = text.substr(pos, nl - pos);
+        pos = nl + 1;
+        const std::string_view line = trim(raw);
+        if (line.empty()) {
+            flush();
+            continue;
+        }
+        if (raw.starts_with('\t')) {  // "\t<ip> <sym>": a frame
+            ++frames;
+            after_frame = true;
+            continue;
+        }
+        std::string file;
+        int n = 0;
+        if (after_frame && split_srcline(line, file, n)) {
+            auto [it, inserted] = file_ids.try_emplace(file, out.files.size());
+            if (inserted) out.files.push_back(file);
+            const SourceLoc loc{it->second, n};
+            locs.push_back(loc);
+            if (frames == 1) leaf = loc;
+        } else if (!after_frame) {
+            // A sample header ("comm pid ... cpu-clock:") without a blank line before it.
+            flush();
+        }
+        after_frame = false;
+    }
+    flush();
+
+    if (out.total_samples == 0) {
+        return {std::nullopt, "no samples found (expected `perf script -F ip,sym,srcline` of a recording made "
+                              "with --call-graph)"};
+    }
+    for (const auto& [loc, count] : self_counts) {
+        ProfileRow row;
+        row.source_file = out.files[loc.file];
+        row.source_line = loc.line;
+        row.weight = static_cast<double>(count);
+        row.samples = count;
+        out.self.rows.push_back(std::move(row));
+    }
+    out.self.total_weight = static_cast<double>(out.total_samples);
+    return {std::move(out), {}};
 }
 
 }  // namespace simd_lens

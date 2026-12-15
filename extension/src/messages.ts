@@ -24,11 +24,14 @@ export function splitMessages(r: RemarkEntry): { vectorized: string[]; missed: s
   };
 }
 
-/** "CPU Time: 2.10s (56.9%) | CPI: 1.15" for VTune, "CPU: 49.1% · 4,910 samples (perf)" for perf. */
+/**
+ * "CPU Time: 2.10s (56.9%) | CPI: 1.15" for VTune, "CPU: 49.1% · 4,910 samples (perf)" for perf.
+ * Loop time from VTune's loop tree reads "(12.7% incl. callees)".
+ */
 export function profileLine(r: RemarkEntry, source: ProfileSource | null): string | undefined {
   const p = r.profile;
   if (!p) return undefined;
-  const pct = `${p.cpu_time_percent.toFixed(1)}%`;
+  const pct = `${p.cpu_time_percent.toFixed(1)}%${p.includes_callees ? ' incl. callees' : ''}`;
   let s = p.cpu_time_sec !== null ? `CPU Time: ${p.cpu_time_sec.toFixed(2)}s (${pct})` : `CPU: ${pct}`;
   if (p.samples !== null) s += ` · ${p.samples.toLocaleString('en-US')} samples`;
   if (p.cpi_rate !== null) s += ` | CPI: ${p.cpi_rate.toFixed(2)}`;

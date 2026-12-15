@@ -84,7 +84,8 @@ int main() {
     }
     const std::size_t pos = find_first_above(y.data(), n, 1e30f);
     const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
-    std::printf("done in %.1f ms (checksum %g, %zu, %g)\n", ms.count(), static_cast<double>(y[n / 2]),
-                pos, r[3]);
+    // oy is printed so that the Opaque loop is not removed as dead code.
+    std::printf("done in %.1f ms (checksum %g, %g, %zu, %g)\n", ms.count(), static_cast<double>(y[n / 2]),
+                static_cast<double>(oy[n / 2].v), pos, r[3]);
     return 0;
 }

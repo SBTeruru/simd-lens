@@ -539,8 +539,8 @@ TEST(profile_join_sums_loop_range) {
     const std::map<std::string, std::string> key_to_abs = {{"src/a.cpp", host("C:/w/src/a.cpp")},
                                                            {"lib/b.cpp", host("C:/w/lib/b.cpp")},
                                                            {"other/b.cpp", host("C:/w/other/b.cpp")}};
-    const auto st = attach_profile(t, files, key_to_abs,
-                                 [](std::string_view p) { return path::lexically_normal(p); }, true);
+    FileMatcher matcher(key_to_abs, [](std::string_view p) { return path::lexically_normal(p); }, true);
+    const auto st = attach_profile(t, files, matcher);
     CHECK_EQ(st.matched_rows, std::size_t{6});
     CHECK_EQ(st.ambiguous_rows, std::size_t{1});
     CHECK_EQ(st.unmatched_rows, std::size_t{1});
@@ -605,14 +605,182 @@ TEST(perf_report_parsing) {
     loop.line = 18;
     loop.end_line = 20;
     files["samples/vector_bench.cpp"].remarks = {loop};
-    attach_profile(*r.table, files, {{"samples/vector_bench.cpp", "/home/u/simd lens/samples/vector_bench.cpp"}},
-                   [](std::string_view p) { return std::string(p); }, false);
+    FileMatcher matcher({{"samples/vector_bench.cpp", "/home/u/simd lens/samples/vector_bench.cpp"}},
+                        [](std::string_view p) { return std::string(p); }, false);
+    attach_profile(*r.table, files, matcher);
     const auto& p = files["samples/vector_bench.cpp"].remarks[0].profile;
     CHECK(p.has_value());
     if (!p) return;
     CHECK_EQ(p->cpu_time_percent, 49.1);
     CHECK_EQ(p->samples.value_or(-1), 4910LL);
     CHECK(!p->cpu_time_sec && !p->cpi_rate);
+}
+
+// Shape of `vtune -report top-down -loop-mode=loop-and-function -show-as=values
+// -column="CPU Time:Total" -column="Source File" -format=csv` (VTune 2025.8),
+// plus a recursive frame and a loop called from two places.
+constexpr std::string_view kVtuneLoops =
+    "Function Stack,CPU Time:Total,CPU Time:Self,Source File\r\n"
+    "Total,1.0,0.0,[Unknown]\r\n"
+    " RtlUserThreadStart,1.0,0.0,[Unknown]\r\n"
+    "  main,1.0,0.0,vector_bench.cpp\r\n"
+    "   [Loop at line 76 in main],0.9,0.0,vector_bench.cpp\r\n"
+    "    accumulate,0.3,0.0,vector_bench.cpp\r\n"
+    "     [Loop at line 52 in accumulate],0.3,0.0,vector_bench.cpp\r\n"
+    "      operator+=,0.3,0.3,vector_bench.cpp\r\n"
+    "       [Loop at line 53 in accumulate],0.1,0.1,vector_bench.cpp\r\n"  // recursion into the same entry
+    "    \"walk<std::vector<int, std::allocator<int> > >\",0.4,0.0,tree.hpp\r\n"
+    "     [Loop at line 7 in walk],0.4,0.2,tree.hpp\r\n"
+    "      [Loop at line 9 in walk],0.2,0.2,tree.hpp\r\n"
+    "   [Loop@0x140001e50 in main],0.05,0.05,vector_bench.cpp\r\n"
+    "   accumulate,0.1,0.0,vector_bench.cpp\r\n"
+    "    [Loop at line 52 in accumulate],0.1,0.1,vector_bench.cpp\r\n";  // second caller
+
+TEST(vtune_loops_parsing) {
+    const auto r = parse_vtune_loops_csv(kVtuneLoops);
+    CHECK(r.table.has_value());
+    if (!r.table) return;
+    CHECK_EQ(r.table->total_sec, 1.0);
+    const auto& l = r.table->loops;
+    CHECK_EQ(l.size(), std::size_t{6});  // "[Loop@0x...]" has no line
+    if (l.size() != 6) return;
+    CHECK(l[0].line == 76 && l[0].parent == -1);
+    CHECK(l[1].line == 52 && l[1].parent == 0 && l[1].total_sec == 0.3);
+    CHECK(l[2].line == 53 && l[2].parent == 1);  // through the operator+= frame
+    CHECK(l[3].source_file == "tree.hpp" && l[3].parent == 0);
+    CHECK(l[4].line == 9 && l[4].parent == 3);
+    CHECK(l[5].line == 52 && l[5].parent == -1);
+
+    CHECK(!parse_vtune_loops_csv("Source File,Source Line,CPU Time\na.cpp,1,1\n").table);
+}
+
+TEST(vtune_loops_join) {
+    const auto r = parse_vtune_loops_csv(kVtuneLoops);
+    CHECK(r.table.has_value());
+    if (!r.table) return;
+    const auto make = [](int line, std::optional<int> end, std::string pass) {
+        Remark x;
+        x.line = line;
+        x.end_line = end;
+        x.pass = std::move(pass);
+        return x;
+    };
+    std::map<std::string, FileEntry> files;
+    files["samples/vector_bench.cpp"].remarks = {
+        make(52, 54, "loop-vectorize"),  // gets lines 52 and 53
+        make(53, std::nullopt, "slp-vectorizer"),
+        make(72, 72, "loop-vectorize"),  // no frame
+    };
+    ProfileStats self;
+    self.cpu_time_sec = 0.0;
+    self.cpi_rate = 1.5;
+    files["samples/vector_bench.cpp"].remarks[0].profile = self;
+    files["samples/vector_bench.cpp"].remarks[2].profile = self;
+    files["include/tree.hpp"].remarks = {make(7, 12, "loop-vectorize"), make(9, 10, "loop-vectorize")};
+    FileMatcher matcher({{"samples/vector_bench.cpp", "C:/w/samples/vector_bench.cpp"},
+                         {"include/tree.hpp", "C:/w/include/tree.hpp"}},
+                        [](std::string_view p) { return std::string(p); }, true);
+    const auto st = attach_loop_totals(*r.table, files, matcher);
+    CHECK_EQ(st.matched_loops, std::size_t{5});
+    CHECK_EQ(st.unmatched_loops, std::size_t{1});  // line 76
+
+    const auto& vb = files["samples/vector_bench.cpp"].remarks;
+    CHECK(vb[0].profile.has_value());
+    if (vb[0].profile) {
+        // 0.3 + 0.1 from the second caller; the recursive 0.1 is inside the 0.3.
+        CHECK_NEAR(vb[0].profile->cpu_time_sec.value_or(-1), 0.4);
+        CHECK_NEAR(vb[0].profile->cpu_time_percent, 40.0);
+        CHECK(vb[0].profile->includes_callees);
+        CHECK_EQ(vb[0].profile->cpi_rate.value_or(-1), 1.5);  // kept from the line profile
+    }
+    CHECK(!vb[1].profile.has_value());  // SLP entries keep the line profile
+    CHECK(vb[2].profile && !vb[2].profile->includes_callees);
+    const auto& tr = files["include/tree.hpp"].remarks;
+    CHECK(tr[0].profile && tr[0].profile->cpu_time_percent == 40.0);  // outer includes inner
+    CHECK(tr[1].profile && tr[1].profile->cpu_time_percent == 20.0);
+
+    Report rep;
+    rep.files = files;
+    CHECK(to_json(rep).contains("\"includes_callees\": true"));
+}
+
+// Shape of `perf script -F ip,sym,srcline` with --call-graph dwarf (perf 7.3.9),
+// plus a header line, a recursive stack and a leaf without a source line.
+constexpr std::string_view kPerfScript =
+    "\t    613b804314c0 operator+=(Opaque&, Opaque const&)\n"
+    "  vector_bench.cpp:45\n"
+    "\t    613b80431e8f main\n"
+    "  vector_bench.cpp:53\n"
+    "\t    613b80431e8f main\n"
+    "  vector_bench.cpp:82\n"
+    "\t    7d948aa27d4d [unknown]\n"
+    "  libc.so.6[27d4d]\n"
+    "\t    613b804310b4 _start\n"
+    "  ??:0\n"
+    "\n"
+    "\t    62e5a80d1a8b scatter_add\n"
+    "  vector_bench.cpp:19 (inlined)\n"
+    "\t    62e5a80d1a8b main\n"
+    "  vector_bench.cpp:79\n"
+    "\n"
+    "vector_bench 1234 cpu-clock:\n"
+    "\t    62e5a80d1a74 scatter_add\n"
+    "  vector_bench.cpp:19 (inlined)\n"
+    "\t    62e5a80d1a74 scatter_add\n"
+    "  vector_bench.cpp:19\n"  // same line twice: counted once
+    "\t    62e5a80d1a74 main\n"
+    "  vector_bench.cpp:79\n"
+    "\n"
+    "\t    7d948aa27d4d memcpy\n"
+    "  libc.so.6[27d4d]\n"
+    "\t    62e5a80d1b99 main\n"
+    "  vector_bench.cpp:70\n"
+    "\n";
+
+TEST(perf_script_parsing) {
+    const auto r = parse_perf_script(kPerfScript);
+    CHECK(r.stacks.has_value());
+    if (!r.stacks) return;
+    const PerfStacks& s = *r.stacks;
+    CHECK_EQ(s.total_samples, 4LL);
+    CHECK_EQ(s.max_depth, std::size_t{5});
+    CHECK_EQ(s.files.size(), std::size_t{1});
+    CHECK_EQ(s.stacks.size(), std::size_t{3});  // the two scatter_add samples share one set
+    // Self time: the innermost frame; the memcpy sample has no source line.
+    CHECK_EQ(s.self.source, std::string("perf"));
+    CHECK_EQ(s.self.total_weight, 4.0);
+    CHECK_EQ(s.self.unresolved_rows, std::size_t{1});
+    CHECK_EQ(s.self.rows.size(), std::size_t{2});  // lines 19 (2 samples) and 45
+    if (s.self.rows.size() == 2) {
+        CHECK(s.self.rows[0].source_line == 19 && s.self.rows[0].samples.value_or(0) == 2);
+        CHECK(s.self.rows[1].source_line == 45 && s.self.rows[1].samples.value_or(0) == 1);
+    }
+    CHECK(!parse_perf_script("# nothing\n").stacks);
+}
+
+TEST(perf_script_join) {
+    const auto r = parse_perf_script(kPerfScript);
+    CHECK(r.stacks.has_value());
+    if (!r.stacks) return;
+    const auto make = [](int line, int end) {
+        Remark x;
+        x.line = line;
+        x.end_line = end;
+        x.pass = "loop-vectorize";
+        return x;
+    };
+    std::map<std::string, FileEntry> files;
+    files["samples/vector_bench.cpp"].remarks = {make(18, 20), make(52, 54), make(77, 84), make(11, 13)};
+    FileMatcher matcher({{"samples/vector_bench.cpp", "/w/samples/vector_bench.cpp"}},
+                        [](std::string_view p) { return std::string(p); }, false);
+    attach_profile(r.stacks->self, files, matcher);
+    const auto& rs = files["samples/vector_bench.cpp"].remarks;
+    CHECK(!rs[1].profile.has_value());  // self time: nothing in lines 52-54
+    CHECK_EQ(attach_stack_totals(*r.stacks, files, matcher), std::size_t{3});
+    CHECK(rs[0].profile && rs[0].profile->samples == 2 && rs[0].profile->cpu_time_percent == 50.0);
+    CHECK(rs[1].profile && rs[1].profile->samples == 1 && rs[1].profile->includes_callees);  // operator+= via line 53
+    CHECK(rs[2].profile && rs[2].profile->samples == 3);  // the loop in main calls everything
+    CHECK(!rs[3].profile.has_value());
 }
 
 }  // namespace

@@ -20,8 +20,10 @@
 [Build & Profile Artifacts]
   ├── build/**/*.opt.yaml   (Clang / icx・icpx -fsave-optimization-record=yaml)
   ├── build/**/*.optrpt     (icx・icpx -qopt-report=3。ループのベクトル化結果はこちらにのみ出る)
-  ├── hotspots.csv          (vtune -report hotspots -group-by=source-line -format=csv)  ┐ どちらか一方
-  └── perf.txt              (perf report --stdio --sort srcline ...)                   ┘ (オプション)
+  ├── hotspots.csv          (vtune -report hotspots -group-by=source-line -format=csv)  ┐ VTune（片方または両方）
+  ├── vtune-loops.csv       (vtune -report top-down -loop-mode=loop-and-function ...)  ┘ か perf のどちらか
+  ├── perf.txt              (perf report --stdio --sort srcline ...)                      (オプション)
+  └── perf-stacks.txt       (perf script -F ip,sym,srcline。コールスタック付き)
                                     │
                                     ▼
 [1. simd-lens-cli (C++23)]
@@ -212,6 +214,59 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
 * データ行はあるがソース行に解決できた行が1つも無い場合（全行がシンボル+オフセット等）は、`--addr2line-style=addr2line` とデバッグ情報を案内する警告を出して続行する。
 * **検証状況**: WSL2（Arch Linux, perf 7.3.9, `cpu-clock`）で `samples/vector_bench.cpp` を計測し、上記コマンドの実出力で結合まで確認済み。
 
+#### 4.2.3 VTune ループツリー CSV（呼び出し先を含むループ時間、M4）
+§4.2.1 の行単位 CSV は self time のため、ループから呼ばれたインライン展開されない関数の時間がループに入らない（§5.4 の 6）。VTune の top-down レポートはループをスタックのフレームとして表示でき、各ループの **Total（呼び出し先を含む時間）** が得られる。`--vtune-loops` で入力する（`--vtune-csv` と併用可、単独でも可。`--perf-report` とは併用不可）。
+* **生成コマンド**（同じ結果ディレクトリから。収集は §4.2.1 の `hotspots` のままでよい。既定でコールスタックを収集している）:
+  ```bash
+  vtune -report top-down -r <result_dir> -loop-mode=loop-and-function -show-as=values -format=csv -csv-delimiter=comma -report-output vtune-loops.csv
+  ```
+  * `-show-as=values` を必ず付ける。省略すると値が秒ではなく割合（`Total` 行が `100`）になる。
+  * `hotspots` レポートの `-group-by=source-line` には `CPU Time:Total` 列が無く、`callstacks` レポートは関数単位で呼び出し元の行が無い。ループ単位の Total を得られるのは top-down の `-loop-mode` だけだった（VTune 2025.8 で確認）。
+* **形式**: ヘッダーに `Function Stack`、`CPU Time:Total`、`Source File`（列の順序は問わない）。`Function Stack` は先頭の空白の数がツリーの深さを表す（`Total` 行が深さ 0）。クォートされた関数名（`"std::vector<...>::vector"`）は空白の後に `"` が来るが、通常の CSV と同様に読める。
+  ```text
+  Function Stack,CPU Time:Total,CPU Time:Self,Source File
+  Total,0.369461,0.0,[Unknown]
+   RtlUserThreadStart,0.369461,0.0,[Unknown]
+  （中略）
+       main,0.369461,0.0,vector_bench.cpp
+        [Loop at line 76 in main],0.369442,0.0,vector_bench.cpp
+         accumulate,0.047094,0.0,vector_bench.cpp
+          [Loop at line 52 in accumulate],0.047094,0.0,vector_bench.cpp
+           operator+=,0.047094,0.047094,vector_bench.cpp
+  ```
+* **抽出**: `[Loop at line N in <関数>]` のフレームだけを使い、`Source File` と `N` とツリー上の親子関係を記録する。行番号の無いループ（`[Loop@0x... in f]`）と `Source File` が `[Unknown]` 等のものは捨てる。`Total` 行の値を分母とする（無ければ深さ 0 の行の合計）。ファイルの対応付けは §4.2.1 と同じ。
+* 必須列が無い、または CPU 時間が 0 の CSV は入力エラー（終了コード `1`）。ループのフレームが1つも無い場合は `-loop-mode` の指定漏れを案内する警告を出して続行する。
+* **結合**は §5.4.1。
+* **検証状況**: VTune 2025.8（Windows 11、ユーザーモードサンプリング）で `samples/vector_bench.cpp` を計測した結果から生成し確認済み。
+
+#### 4.2.4 perf のコールスタック（`perf script`、M4）
+perf では、コールスタック付きで記録したサンプルを `perf script` で書き出して `--perf-script` で入力する。1つのファイルから、行単位の self time（§4.2.2 の `perf report` と同じ。各サンプルの最も内側のフレーム）と、呼び出し先を含むループの時間（§5.4.2）の両方を得る。`--perf-report` や VTune のオプションとは併用不可。
+* **生成コマンド**:
+  ```bash
+  perf record -e cpu-clock -F 999 --call-graph dwarf -o perf.data ./app
+  printf '[addr2line]\n\tstyle = addr2line\n' > perf-addr2line.cfg
+  PERF_CONFIG=perf-addr2line.cfg perf script -i perf.data -F ip,sym,srcline > perf-stacks.txt
+  ```
+  * `--call-graph dwarf` を推奨する。`-g`（フレームポインタ）は、関数の先頭命令でサンプルされると呼び出し元のフレームが失われる（実測: `operator+=` の 21 サンプル中 7 件で `accumulate` が欠けた。dwarf では 23 件中 0 件）。また `-fno-omit-frame-pointer` でのビルドが必要になる。
+  * `perf script` には `perf report` の `--addr2line-style` オプションが無い。既定（libdw）では行番号が解決できない環境（§4.2.2）があるため、`PERF_CONFIG` で `addr2line.style = addr2line` を設定したファイルを指定する（ユーザーの `~/.perfconfig` を書き換えずに済む）。
+  * コールスタック付きの記録には `kernel.perf_event_paranoid` が `1` 以下である必要がある（WSL2 の既定 `2` では `--call-graph` が「Failure to open any events」で失敗した。`sudo sysctl kernel.perf_event_paranoid=1`）。
+* **形式**（perf 7.3.9 の実出力）: サンプルは空行区切り。`\t<ip> <シンボル>` の行が1フレームで、内側から外側の順。その次の行が `<ファイル>:<行>`（インライン展開されたフレームは ` (inlined)` 付き）ならそのフレームのソース位置。`libc.so.6[27d4d]` や `??:0` は位置なしとして扱う。インライン展開されたフレームは同じ `ip` で複数行に分かれて出る。
+  ```text
+  	    613b804314c0 operator+=(Opaque&, Opaque const&)
+    vector_bench.cpp:45
+  	    613b80431e8f main
+    vector_bench.cpp:53
+  	    613b80431e8f main
+    vector_bench.cpp:82
+  	    7d948aa27d4d [unknown]
+    libc.so.6[27d4d]
+  ```
+  * `-F` に `comm` 等を加えた場合のサンプルの見出し行（行頭がタブでも空白2つでもない行）は無視する。
+* **重み**: サンプル数。分母は全サンプル数（位置の無いサンプルも含む）。`cpu_time_sec` と `cpi_rate` は `null`。
+* サンプルが1つも無い場合は入力エラー。どのフレームにも位置が無い場合は `PERF_CONFIG` とデバッグ情報を、スタックの深さが1しか無い場合は `--call-graph dwarf` を案内する警告を出して続行する。
+* ファイル全体をメモリに読み込む。サンプルは「位置の集合」が同じものをまとめて保持する。
+* **検証状況**: WSL2（Arch Linux, perf 7.3.9, `cpu-clock`, `--call-graph dwarf`）で `samples/vector_bench.cpp` を計測し、結合まで確認済み（§5.4.2）。
+
 ### 4.3 中間出力フォーマット (`simd-lens.json`)
 CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。**判定結果（`severity`）と集計（`summary`）は含めない。**
 
@@ -242,7 +297,8 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
             "cpu_time_sec": 1.42,
             "cpu_time_percent": 38.5,
             "samples": null,
-            "cpi_rate": 0.41
+            "cpi_rate": 0.41,
+            "includes_callees": true
           }
         },
         {
@@ -278,9 +334,10 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
 | `vector_width` / `interleave_count` | `int \| null` | `vectorized` インスタンスの最大値。`slp-vectorizer` および `missed` のみの場合は `null`。 |
 | `instances` | `object` | 集約された `!Passed` / `!Missed` レコード数。 |
 | `messages` | `string[]` | 重複排除済みメッセージ（出現順）。`!Analysis` 由来の理由を含む。 |
-| `profile` | `object \| null` | プロファイルデータ。対応データが無い、またはプロファイル未入力の場合 `null`。`cpu_time_percent: number` は必須。`cpu_time_sec` / `cpi_rate`（VTune のみ）と `samples`（perf のみ）は `number \| null`。 |
+| `profile` | `object \| null` | プロファイルデータ。対応データが無い、またはプロファイル未入力の場合 `null`。`cpu_time_percent: number` は必須。`cpu_time_sec` / `cpi_rate`（VTune のみ）と `samples`（perf のみ）は `number \| null`。`includes_callees: bool` は、時間がループから呼ばれた関数の時間を含む（§5.4.1 の VTune ループツリー、§5.4.2 の perf コールスタック由来）なら `true`、行単位の self time（§5.4）なら `false`。 |
 
 * **version 1 からの変更**（M3）: perf 対応に伴い `vtune` → `profile`、`vtune_available` → `profile_source` に改名し、`cpu_time_sec` を nullable に、`samples` を追加した。
+* **M4 での追加**: `profile.includes_callees`。フィールドの追加のみで既存フィールドの意味は変わらないため、version は `2` のまま（拡張は欠けていれば `false` とみなす）。
 
 * JSON は一時ファイルへ書き込んだ後にリネームして置き換える（拡張が書きかけのファイルを読まないようにするため）。
 
@@ -340,7 +397,23 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
    * 出力値は `cpu_time_sec` を小数4桁、`cpu_time_percent` を2桁、`cpi_rate` を3桁に丸める。
 4. `slp-vectorizer` のエントリは行の完全一致で結合する。
 5. 簡易走査のため、マクロで生成されるループや `#if` で分岐したブロックの対応は保証しない（その場合 `end_line` は `null` または不正確になりうる）。
-6. **制限（self time のみ）**: プロファイラの行単位集計はその行自身の時間（self time）であり、ループ本体から呼ばれた **インライン展開されない関数** の時間は、呼び出し先の行に計上されループ範囲には入らない。実測例: `samples/vector_bench.cpp` の `accumulate<Opaque>` は時間の大半を `[[gnu::noinline]] operator+=`（46 行目）で使うため、`accumulate` のループ（52–54 行目）には CPU 時間が付かなかった。呼び出し先を含めた時間（total time）での結合はコールスタック付きの収集が必要で、将来の課題とする。
+6. **制限（self time のみ）**: プロファイラの行単位集計はその行自身の時間（self time）であり、ループ本体から呼ばれた **インライン展開されない関数** の時間は、呼び出し先の行に計上されループ範囲には入らない。実測例: `samples/vector_bench.cpp` の `accumulate<Opaque>` は時間の大半を `[[gnu::noinline]] operator+=`（46 行目）で使うため、`accumulate` のループ（52–54 行目）には CPU 時間が付かなかった。VTune では §4.2.3 のループツリー CSV を併せて入力すると、`loop-vectorize` のエントリは呼び出し先を含めた時間（§5.4.1）になる。perf では §4.2.4 のコールスタックを入力する（§5.4.2）。
+
+#### 5.4.1 ループツリーによる結合（`--vtune-loops`）
+§4.2.3 のループフレームを `loop-vectorize` のエントリに対応付け、そのエントリの `profile` を **ループの Total** で置き換える（`includes_callees: true`）。`slp-vectorizer` のエントリは行単位の結合（§5.4）のまま。
+1. **対応付け**: フレームのファイル（§4.2.1 と同じ規則）で、範囲 `[line, end_line]`（`end_line` が `null` なら `line` のみ）がフレームの行 `N` を含む `loop-vectorize` エントリのうち **最も内側**（先頭行が最も大きいもの、同じなら範囲が短いもの）に対応付ける。VTune のループ行は字句上のループ先頭とずれることがあるため（実測: `main` の 77 行目のループが 76 行目と報告された）、行の完全一致ではなく範囲で判定する。どのエントリにも入らないフレームは捨てる（件数を CLI の要約に出す）。
+2. **合算**: 同じエントリに対応付いたフレームの Total を合計する（同じループが複数の呼び出し元から呼ばれると、ツリーの別々の位置に現れる）。ただし、同じエントリに対応付いたフレームの **子孫** のフレーム（再帰、または VTune が同じループを入れ子で報告した場合）は、親の Total に含まれているので加えない。
+3. **出力**: `cpu_time_sec` = 合計（小数4桁）、`cpu_time_percent` = 合計 / `Total` 行 × 100（2桁）、`samples` = `null`。`cpi_rate` は行単位の結合で得た値があれば残す（ループ本体の行の CPI）。対応するフレームの無いエントリは、行単位の結合の結果（`includes_callees: false`）のまま。
+4. ネストしたループでは、外側ループの Total に内側ループの時間が含まれる（§5.4 の 3 と同じ意味）。
+5. **実測**（`samples/vector_bench.cpp`、VTune 2025.8）: `accumulate`（52–54 行目、`partial`）は行単位では `profile: null` だったが、ループツリーでは `operator+=` の時間を含めて 12.75% になり、閾値 5% を超えて `critical` の partial（赤の半円）として表示されるようになった。他のループの値は self time と同じ（呼び出しを含まないため）。
+
+#### 5.4.2 コールスタックによる結合（`--perf-script`）
+1. まず各サンプルの最も内側のフレームを行単位の表とみなし、§5.4 で全エントリを結合する（`--perf-report` と同じ結果）。
+2. 次に各 `loop-vectorize` エントリについて、**スタックのいずれかのフレームが `[line, end_line]` に入るサンプル** を数え、その数で `profile` を置き換える（`includes_callees: true`、`samples` = その数、`cpu_time_percent` = その数 / 全サンプル数 × 100）。1つのサンプルは、範囲に入るフレームが複数あっても（再帰、インライン展開）エントリごとに1回だけ数える。
+3. 呼び出し元のフレームの行は呼び出しを行った行なので、ループ本体から呼ばれた関数の時間はループに入る。ネストしたループでは外側ループに内側の時間が含まれる。ループ範囲内で定義されたラムダ等が別の場所から呼ばれた場合も、そのフレームの行が範囲に入るため数えられる（字句上の範囲で判定するための制限）。
+4. 範囲に入るサンプルが無いエントリは、1 の結果のまま。
+5. **実測**（`samples/vector_bench.cpp`、Linux、Clang、388 サンプル）: `accumulate`（52–54 行目、`partial`）は self time では 53 行目の 10.05% だけだったが、コールスタックでは `operator+=`（45–47 行目）の時間を含めて 18.04% になった。他のループは関数を呼ばないため、self time とほぼ同じ値になる。
+   * Linux の Clang は、結果を使わない `accumulate<Opaque>` の呼び出しを丸ごと削除していた（`operator+=` が引数のメモリにしか書かないと推論されるため）。サンプルは `oy` をチェックサムとして出力し、削除されないようにした。
 
 ### 5.5 ソースハッシュと行ずれ対策
 * CLI は各ソースファイルのバイト列（先頭の UTF-8 BOM を除く）の **FNV-1a 32bit** ハッシュを `hash` に格納する（`fnv1a32:<小文字8桁hex>`）。
@@ -403,6 +476,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * **ステータスバッジ**: `✅ Vectorized (Width: 8, Interleave: 2)`、`◐ Partially Vectorized (1/2 instances)` または `❌ Missed Vectorization`
 * **プロファイル情報**（存在時）とループ範囲:
   * VTune: `CPU Time: 2.10s (56.9%) | CPI: 1.15 · Loop: lines 87–95`
+  * 呼び出し先を含む時間（§5.4.1 / §5.4.2、`includes_callees: true`）: `CPU Time: 0.05s (12.8% incl. callees) · Loop: lines 52–54`、perf では `CPU: 18.0% incl. callees · 70 samples (perf) · Loop: lines 52–54`
   * perf: `CPU: 49.1% · 4,910 samples (perf) · Loop: lines 87–95`
 * **コンパイラ解析理由**: 箇条書きで原因とヒントを表示。`partial` では「Vectorized instances」「Missed instances」の見出しで成功側と失敗側のメッセージを分ける（成功メッセージ `vectorized loop (...)` / `SLP vectorized ...` の文面で判別する）。
 * **古いデータの警告**（ハッシュ不一致時）: 「ソースがビルド後に変更されています。再ビルドしてください」
@@ -424,14 +498,15 @@ JSON が読み込まれていて `simdLens.enabled` が `true` のとき、ス�
 simd-lens-cli \
   --workspace /path/to/repo \
   --build-dir /path/to/repo/build \
-  [--vtune-csv /path/to/repo/build/hotspots.csv | --perf-report /path/to/perf.txt] \
+  [--vtune-csv /path/to/hotspots.csv] [--vtune-loops /path/to/vtune-loops.csv] \
+  | [--perf-report /path/to/perf.txt] | [--perf-script /path/to/perf-stacks.txt] \
   [--output /path/to/repo/build/simd-lens.json] \
   [--include-external] \
   [--clean-yaml]
 ```
 * `--build-dir` 以下を再帰的に探索し、全ての `*.opt.yaml` と `*.optrpt`（§4.1.1）を読み込む。
 * `--output` 省略時は `<build-dir>/simd-lens.json`。
-* `--vtune-csv` / `--perf-report` は省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`profile_source: null`）。同時指定は入力エラー。
+* プロファイルのオプションは省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`profile_source: null`）。指定できるのは「VTune（`--vtune-csv` と `--vtune-loops` の片方または両方、§4.2.3）」「`--perf-report`」「`--perf-script`（§4.2.4）」のいずれか1つで、組み合わせると入力エラー。
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
 * `--clean-yaml`: 古い `.opt.yaml` / `.optrpt` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
@@ -458,3 +533,6 @@ simd-lens-cli \
   * ステータスバーへの「プロジェクト全体のSIMD化率 / ホットスポット解消率」表示（§6.4）。
   * Linux `perf report` 出力のインポート対応（§4.2.2）。JSON スキーマを version 2 に更新（§4.3）。
   * `partial` のホバーで成功・失敗インスタンスのメッセージを分けて表示（§6.3）。
+* **Milestone 4 (呼び出し先を含むループ時間)**
+  * VTune の top-down レポート（`-loop-mode=loop-and-function`）のループ Total を `--vtune-loops` で入力し、`loop-vectorize` のエントリに呼び出し先を含む時間を付ける（§4.2.3、§5.4.1）。`profile.includes_callees` を追加し、ホバーに `incl. callees` と表示する。
+  * perf では `perf record --call-graph dwarf` のサンプルを `perf script` で書き出して `--perf-script` で入力し、スタック中のフレームがループ範囲に入るサンプルを数える（§4.2.4、§5.4.2）。

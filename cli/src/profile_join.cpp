@@ -5,6 +5,7 @@
 #include <cmath>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include "simd_lens/path_normalizer.hpp"
 
@@ -32,61 +33,63 @@ struct LineStats {
     }
 };
 
-std::string fold(std::string_view s, bool case_insensitive) {
+double round_to(double v, double scale) { return std::round(v * scale) / scale; }
+
+}  // namespace
+
+FileMatcher::FileMatcher(const std::map<std::string, std::string>& key_to_abs,
+                         std::function<std::string(std::string_view)> normalize_abs, bool case_insensitive)
+    : normalize_abs_(std::move(normalize_abs)), case_insensitive_(case_insensitive) {
+    for (const auto& [key, abs] : key_to_abs) abs_to_key_.emplace(fold(abs), key);
+}
+
+std::string FileMatcher::fold(std::string_view s) const {
     std::string out(s);
-    if (case_insensitive) {
+    if (case_insensitive_) {
         for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
 }
 
-double round_to(double v, double scale) { return std::round(v * scale) / scale; }
+std::optional<std::string> FileMatcher::match(const std::string& file) {
+    if (const auto it = resolved_.find(file); it != resolved_.end()) return it->second;
+    std::optional<std::string> key;
+    bool amb = false;
+    const std::string host = path::to_host_form(file, kWindowsHost);
+    if (path::is_absolute(host)) {
+        if (const auto it = abs_to_key_.find(fold(normalize_abs_(host))); it != abs_to_key_.end()) {
+            key = it->second;
+        }
+    } else {
+        const std::string suffix = "/" + fold(path::lexically_normal(host));
+        for (const auto& [folded_abs, k] : abs_to_key_) {
+            if (!folded_abs.ends_with(suffix)) continue;
+            if (key) {
+                amb = true;
+                key.reset();
+                break;
+            }
+            key = k;
+        }
+    }
+    ambiguous_[file] = amb;
+    resolved_.emplace(file, key);
+    return key;
+}
 
-}  // namespace
+bool FileMatcher::ambiguous(const std::string& file) const {
+    const auto it = ambiguous_.find(file);
+    return it != ambiguous_.end() && it->second;
+}
 
 JoinStats attach_profile(const ProfileTable& table, std::map<std::string, FileEntry>& files,
-                         const std::map<std::string, std::string>& key_to_abs,
-                         const std::function<std::string(std::string_view)>& normalize_abs,
-                         bool case_insensitive) {
+                         FileMatcher& matcher) {
     JoinStats stats;
-    std::unordered_map<std::string, std::string> abs_to_key;  // folded abs -> key
-    for (const auto& [key, abs] : key_to_abs) abs_to_key.emplace(fold(abs, case_insensitive), key);
-
-    // Resolve each distinct profiler file name once.
-    std::unordered_map<std::string, std::optional<std::string>> resolved;
-    std::unordered_map<std::string, bool> ambiguous;
-    const auto key_for = [&](const std::string& file) -> std::optional<std::string> {
-        if (const auto it = resolved.find(file); it != resolved.end()) return it->second;
-        std::optional<std::string> key;
-        bool amb = false;
-        const std::string host = path::to_host_form(file, kWindowsHost);
-        if (path::is_absolute(host)) {
-            if (const auto it = abs_to_key.find(fold(normalize_abs(host), case_insensitive));
-                it != abs_to_key.end()) {
-                key = it->second;
-            }
-        } else {
-            const std::string suffix = "/" + fold(path::lexically_normal(host), case_insensitive);
-            for (const auto& [folded_abs, k] : abs_to_key) {
-                if (!folded_abs.ends_with(suffix)) continue;
-                if (key) {
-                    amb = true;
-                    key.reset();
-                    break;
-                }
-                key = k;
-            }
-        }
-        ambiguous[file] = amb;
-        resolved.emplace(file, key);
-        return key;
-    };
-
     std::unordered_map<std::string, std::map<int, LineStats>> by_file;
     for (const ProfileRow& row : table.rows) {
-        const auto key = key_for(row.source_file);
+        const auto key = matcher.match(row.source_file);
         if (!key) {
-            ++(ambiguous[row.source_file] ? stats.ambiguous_rows : stats.unmatched_rows);
+            ++(matcher.ambiguous(row.source_file) ? stats.ambiguous_rows : stats.unmatched_rows);
             continue;
         }
         ++stats.matched_rows;
@@ -130,6 +133,101 @@ JoinStats attach_profile(const ProfileTable& table, std::map<std::string, FileEn
         }
     }
     return stats;
+}
+
+LoopJoinStats attach_loop_totals(const LoopTable& table, std::map<std::string, FileEntry>& files,
+                                 FileMatcher& matcher) {
+    LoopJoinStats stats;
+    // Target entry of each frame, or null.
+    std::vector<Remark*> target(table.loops.size(), nullptr);
+    for (std::size_t i = 0; i < table.loops.size(); ++i) {
+        const LoopFrame& f = table.loops[i];
+        const auto key = matcher.match(f.source_file);
+        if (!key) {
+            ++(matcher.ambiguous(f.source_file) ? stats.ambiguous_loops : stats.unmatched_loops);
+            continue;
+        }
+        const auto file = files.find(*key);
+        if (file == files.end()) {
+            ++stats.unmatched_loops;
+            continue;
+        }
+        Remark* best = nullptr;
+        for (Remark& r : file->second.remarks) {
+            if (r.pass != "loop-vectorize") continue;
+            if (f.line < r.line || f.line > r.end_line.value_or(r.line)) continue;
+            // Innermost: the latest header; for the same header, the shortest range.
+            if (!best || r.line > best->line ||
+                (r.line == best->line && r.end_line.value_or(r.line) < best->end_line.value_or(best->line))) {
+                best = &r;
+            }
+        }
+        if (!best) {
+            ++stats.unmatched_loops;
+            continue;
+        }
+        ++stats.matched_loops;
+        target[i] = best;
+    }
+
+    std::unordered_map<Remark*, double> totals;
+    for (std::size_t i = 0; i < table.loops.size(); ++i) {
+        if (!target[i]) continue;
+        bool nested = false;  // an enclosing frame of the same entry already counts this time
+        for (int p = table.loops[i].parent; p >= 0; p = table.loops[static_cast<std::size_t>(p)].parent) {
+            if (target[static_cast<std::size_t>(p)] == target[i]) {
+                nested = true;
+                break;
+            }
+        }
+        if (!nested) totals[target[i]] += table.loops[i].total_sec;
+    }
+    for (const auto& [r, sec] : totals) {
+        ProfileStats p;
+        p.cpu_time_sec = round_to(sec, 1e4);
+        p.cpu_time_percent = round_to(sec / table.total_sec * 100.0, 1e2);
+        if (r->profile) p.cpi_rate = r->profile->cpi_rate;
+        p.includes_callees = true;
+        r->profile = p;
+    }
+    return stats;
+}
+
+std::size_t attach_stack_totals(const PerfStacks& stacks, std::map<std::string, FileEntry>& files,
+                                FileMatcher& matcher) {
+    // Loop entries of each perf file name.
+    std::vector<std::vector<Remark*>> loops_of(stacks.files.size());
+    for (std::size_t f = 0; f < stacks.files.size(); ++f) {
+        const auto key = matcher.match(stacks.files[f]);
+        if (!key) continue;
+        const auto file = files.find(*key);
+        if (file == files.end()) continue;
+        for (Remark& r : file->second.remarks) {
+            if (r.pass == "loop-vectorize") loops_of[f].push_back(&r);
+        }
+    }
+
+    std::unordered_map<Remark*, long long> hits;
+    std::vector<Remark*> in_stack;
+    for (const auto& [locs, count] : stacks.stacks) {
+        in_stack.clear();
+        for (const SourceLoc& loc : locs) {
+            for (Remark* r : loops_of[loc.file]) {
+                if (loc.line >= r->line && loc.line <= r->end_line.value_or(r->line)) in_stack.push_back(r);
+            }
+        }
+        std::sort(in_stack.begin(), in_stack.end());
+        in_stack.erase(std::unique(in_stack.begin(), in_stack.end()), in_stack.end());
+        for (Remark* r : in_stack) hits[r] += count;
+    }
+    for (const auto& [r, n] : hits) {
+        ProfileStats p;
+        p.cpu_time_percent = round_to(static_cast<double>(n) / static_cast<double>(stacks.total_samples) * 100.0, 1e2);
+        p.samples = n;
+        p.includes_callees = true;
+        r->profile = p;
+    }
+    return hits.size();
 }
 
 }  // namespace simd_lens

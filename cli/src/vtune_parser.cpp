@@ -75,19 +75,17 @@ int find_column(const std::vector<std::string>& header, std::initializer_list<st
     return -1;
 }
 
-}  // namespace
-
-ProfileParseResult parse_vtune_csv(std::string_view text) {
+// Strips a BOM, skips blank lines before the header, detects the delimiter
+// from the header and reads it. Returns false for an empty CSV.
+bool read_header(std::string_view& text, std::size_t& pos, char& delim, std::vector<std::string>& header) {
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
-
-    // Skip blank lines before the header, then detect the delimiter from it.
-    std::size_t pos = 0;
+    pos = 0;
     while (pos < text.size() && (text[pos] == '\n' || text[pos] == '\r')) ++pos;
     const auto header_end = text.find('\n', pos);
     const std::string_view header_line = text.substr(pos, header_end == std::string_view::npos
                                                               ? std::string_view::npos
                                                               : header_end - pos);
-    char delim = ',';
+    delim = ',';
     if (header_line.find(',') == std::string_view::npos) {
         if (header_line.find('\t') != std::string_view::npos) {
             delim = '\t';
@@ -95,9 +93,30 @@ ProfileParseResult parse_vtune_csv(std::string_view text) {
             delim = ';';
         }
     }
+    return read_record(text, pos, delim, header);
+}
 
+// "[Loop at line 52 in accumulate]" -> 52. Other frames (functions, loops
+// without a line such as "[Loop@0x140001e50 in f]") -> nullopt.
+std::optional<int> loop_frame_line(std::string_view name) {
+    if (!name.starts_with("[Loop")) return std::nullopt;
+    constexpr std::string_view kAt = " at line ";
+    const auto at = name.find(kAt);
+    if (at == std::string_view::npos) return std::nullopt;
+    const auto digits = name.substr(at + kAt.size());
+    int v = 0;
+    const auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), v);
+    if (ec != std::errc{} || v <= 0) return std::nullopt;
+    return v;
+}
+
+}  // namespace
+
+ProfileParseResult parse_vtune_csv(std::string_view text) {
+    std::size_t pos = 0;
+    char delim = ',';
     std::vector<std::string> header;
-    if (!read_record(text, pos, delim, header)) return {std::nullopt, "empty CSV"};
+    if (!read_header(text, pos, delim, header)) return {std::nullopt, "empty CSV"};
 
     const int col_file = find_column(header, {"Source File"});
     const int col_line = find_column(header, {"Source Line"});
@@ -147,6 +166,61 @@ ProfileParseResult parse_vtune_csv(std::string_view text) {
         if (col_cpi >= 0) row.cpi_rate = to_double(field(col_cpi));
         table.rows.push_back(std::move(row));
     }
+    return {std::move(table), {}};
+}
+
+LoopParseResult parse_vtune_loops_csv(std::string_view text) {
+    std::size_t pos = 0;
+    char delim = ',';
+    std::vector<std::string> header;
+    if (!read_header(text, pos, delim, header)) return {std::nullopt, "empty CSV"};
+
+    const int col_stack = find_column(header, {"Function Stack"});
+    const int col_total = find_column(header, {"CPU Time:Total"});
+    const int col_file = find_column(header, {"Source File"});
+    if (col_stack < 0 || col_total < 0 || col_file < 0) {
+        return {std::nullopt,
+                "missing column(s) Function Stack, CPU Time:Total or Source File (expected `vtune -report "
+                "top-down -loop-mode=loop-and-function -show-as=values -format=csv`)"};
+    }
+
+    LoopTable table;
+    std::optional<double> total_row;
+    double top_level = 0.0;  // fallback when there is no "Total" row
+    // Open frames: (depth, index of the nearest loop frame at or above it).
+    std::vector<std::pair<std::size_t, int>> open;
+    std::vector<std::string> rec;
+    const auto field = [&](int col) -> std::string_view {
+        return col < static_cast<int>(rec.size()) ? std::string_view(rec[static_cast<std::size_t>(col)])
+                                                  : std::string_view{};
+    };
+    while (read_record(text, pos, delim, rec)) {
+        const std::string_view stack = field(col_stack);
+        const auto name_at = stack.find_first_not_of(' ');
+        if (name_at == std::string_view::npos) continue;
+        const auto total = to_double(field(col_total));
+        if (!total) continue;
+        const std::string_view name = trim(stack.substr(name_at));
+        if (name_at == 0) {
+            if (name == "Total") {
+                total_row = *total;
+            } else {
+                top_level += *total;
+            }
+        }
+        while (!open.empty() && open.back().first >= name_at) open.pop_back();
+        int nearest = open.empty() ? -1 : open.back().second;
+        if (const auto line = loop_frame_line(name)) {
+            const auto file = trim(field(col_file));
+            if (!file.empty() && !file.starts_with('[')) {
+                table.loops.push_back({std::string(file), *line, *total, nearest});
+                nearest = static_cast<int>(table.loops.size()) - 1;
+            }
+        }
+        open.emplace_back(name_at, nearest);
+    }
+    table.total_sec = total_row.value_or(top_level);
+    if (table.total_sec <= 0.0) return {std::nullopt, "no CPU time in the top-down tree"};
     return {std::move(table), {}};
 }
 

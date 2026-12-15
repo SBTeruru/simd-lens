@@ -48,11 +48,24 @@ test('projectStats counts loops and resolved hotspots', () => {
 
 test('profileLine formats VTune and perf data', () => {
   assert.equal(
-    profileLine(remark({ profile: { cpu_time_sec: 2.1, cpu_time_percent: 56.94, samples: null, cpi_rate: 1.15 } }), 'vtune'),
+    profileLine(
+      remark({ profile: { cpu_time_sec: 2.1, cpu_time_percent: 56.94, samples: null, cpi_rate: 1.15, includes_callees: false } }),
+      'vtune',
+    ),
     'CPU Time: 2.10s (56.9%) | CPI: 1.15',
   );
   assert.equal(
-    profileLine(remark({ profile: { cpu_time_sec: null, cpu_time_percent: 49.1, samples: 4910, cpi_rate: null } }), 'perf'),
+    profileLine(
+      remark({ profile: { cpu_time_sec: 0.0471, cpu_time_percent: 12.75, samples: null, cpi_rate: null, includes_callees: true } }),
+      'vtune',
+    ),
+    'CPU Time: 0.05s (12.8% incl. callees)',
+  );
+  assert.equal(
+    profileLine(
+      remark({ profile: { cpu_time_sec: null, cpu_time_percent: 49.1, samples: 4910, cpi_rate: null, includes_callees: false } }),
+      'perf',
+    ),
     'CPU: 49.1% · 4,910 samples (perf)',
   );
   assert.equal(profileLine(remark({}), null), undefined);
@@ -124,7 +137,7 @@ function remark(over: Partial<RemarkEntry>): RemarkEntry {
   };
 }
 
-const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, samples: null, cpi_rate: null });
+const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, samples: null, cpi_rate: null, includes_callees: false });
 
 test('inProblems limits the Problems panel by scope', () => {
   // Default: hot loops everywhere, everything else only in open files.
@@ -199,7 +212,14 @@ test('parseReport validates and drops malformed remarks', () => {
       workspace_root: 'C:/w',
       profile_source: 'perf',
       files: {
-        'a.cpp': { hash: 'fnv1a32:00000000', remarks: [{ line: 3, status: 'partial', pass: 'loop-vectorize', messages: ['m', 4] }, { line: 0, status: 'missed' }, { line: 2, status: 'bogus' }] },
+        'a.cpp': {
+          hash: 'fnv1a32:00000000',
+          remarks: [
+            { line: 3, status: 'partial', pass: 'loop-vectorize', messages: ['m', 4], profile: { cpu_time_percent: 7, includes_callees: true } },
+            { line: 0, status: 'missed' },
+            { line: 2, status: 'bogus' },
+          ],
+        },
         'b.cpp': 'nope',
       },
     }),
@@ -208,6 +228,7 @@ test('parseReport validates and drops malformed remarks', () => {
   assert.equal(r.files['a.cpp'].remarks.length, 1);
   assert.deepEqual(r.files['a.cpp'].remarks[0].messages, ['m']);
   assert.equal(r.files['a.cpp'].remarks[0].vector_width, null);
+  assert.equal(r.files['a.cpp'].remarks[0].profile?.includes_callees, true);
   assert.equal(r.profile_source, 'perf');
   assert.throws(() => parseReport('{"version": 1, "files": {}}'), /newer simd-lens-cli/);
   assert.throws(() => parseReport('{"version": 3, "files": {}}'), /update the SIMD Lens extension/);

@@ -62,9 +62,21 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    - VTune: `vtune -collect hotspots -r <result> -- <app>`, then
      `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma -report-output hotspots.csv`,
      then `--vtune-csv hotspots.csv`. On Windows, also link with `-g` so that a PDB is written.
+     The line-based CSV only has the time spent in each line itself, so a loop that calls a function
+     which is not inlined misses that time. To include it, also export the loop tree and pass it with
+     `--vtune-loops`:
+     `vtune -report top-down -r <result> -loop-mode=loop-and-function -show-as=values -format=csv -csv-delimiter=comma -report-output vtune-loops.csv`.
+     The hover then shows `incl. callees` next to the percentage.
    - perf: `perf record -e cpu-clock -F 999 -o perf.data ./app`, then
      `perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 --addr2line-style=addr2line > perf.txt`,
-     then `--perf-report perf.txt`
+     then `--perf-report perf.txt`.
+     To include the time of the functions a loop calls, record call stacks and pass them with `--perf-script`
+     in place of `--perf-report` (this needs `kernel.perf_event_paranoid` at 1 or lower):
+     ```bash
+     perf record -e cpu-clock -F 999 --call-graph dwarf -o perf.data ./app
+     printf '[addr2line]\n\tstyle = addr2line\n' > perf-addr2line.cfg
+     PERF_CONFIG=perf-addr2line.cfg perf script -i perf.data -F ip,sym,srcline > perf-stacks.txt
+     ```
 4. The Problems panel lists hot loops of every file and, for files open in a tab, all missed loops.
    Set `simdLens.problemsScope` to `all` to list every missed loop of the project.
 5. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.

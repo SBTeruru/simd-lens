@@ -22,6 +22,7 @@ struct ProfileStats {
     double cpu_time_percent = 0.0;
     std::optional<long long> samples;  // perf only
     std::optional<double> cpi_rate;    // VTune only, when the CSV has it
+    bool includes_callees = false;     // total time from the VTune loop tree (§5.4.1)
 };
 
 // One aggregated entry, keyed by (file, line, pass).

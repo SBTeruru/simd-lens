@@ -11,6 +11,8 @@ export interface ProfileStats {
   cpu_time_percent: number;
   samples: number | null;
   cpi_rate: number | null;
+  /** Loop time from VTune's loop tree, functions called from the loop included (§5.4.1). */
+  includes_callees: boolean;
 }
 
 export interface RemarkEntry {
@@ -65,6 +67,7 @@ function parseRemark(v: unknown): RemarkEntry | undefined {
       cpu_time_percent: numOrNull(v.profile.cpu_time_percent) ?? 0,
       samples: numOrNull(v.profile.samples),
       cpi_rate: numOrNull(v.profile.cpi_rate),
+      includes_callees: v.profile.includes_callees === true,
     };
   }
   return {
