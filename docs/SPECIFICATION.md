@@ -48,6 +48,7 @@
 
 ```text
 simd-lens/
+├── .github/workflows/ci.yml    # CI: CLI（Ubuntu / Windows, Clang）・拡張のテストと .vsix 作成
 ├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
 ├── CMakePresets.json           # Clang / icx 向けプリセット
 ├── cmake/simd-lens-records.cmake # 利用側プロジェクトにレコード出力を足すモジュール（§5.6）

@@ -5,7 +5,7 @@ Combines Clang / Intel `icx`/`icpx` optimization records (`*.opt.yaml`, and `*.o
 with VTune or perf hotspots.
 See [docs/SPECIFICATION.md](docs/SPECIFICATION.md).
 
-## Quick start (Milestone 1)
+## Quick start
 
 ```bash
 # CLI, unit tests and the sample (the sample's POST_BUILD writes build/simd-lens.json)
@@ -30,6 +30,19 @@ two windows. Open `vector_bench.cpp` there. `samples/.vscode/settings.json` poin
 
 To try the VTune view without a profile, configure with
 `-DSIMD_LENS_SAMPLE_VTUNE_CSV=samples/hotspots.synthetic.csv`. That CSV contains made-up numbers.
+
+## Installing the extension
+
+```bash
+cd extension
+npm install
+npm run package          # writes simd-lens-<version>.vsix
+code --install-extension simd-lens-0.1.0.vsix
+```
+
+CI (GitHub Actions) also builds the `.vsix` on every push to `main` and every pull request: download it
+from the run's **simd-lens-vsix** artifact. CI builds and tests the CLI with Clang on Ubuntu and Windows,
+checks the sample's `simd-lens.json`, and runs the extension's tests.
 
 ## Using it on your project
 

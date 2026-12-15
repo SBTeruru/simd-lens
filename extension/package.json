@@ -5,6 +5,14 @@
   "version": "0.1.0",
   "publisher": "sbteruru",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SBTeruru/simd-lens.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SBTeruru/simd-lens/issues"
+  },
+  "homepage": "https://github.com/SBTeruru/simd-lens#readme",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -126,11 +134,14 @@
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "tsc -p . && node --test out/test/",
-    "vscode:prepublish": "npm run compile"
+    "vscode:prepublish": "npm run compile",
+    "prepackage": "node -e \"require('fs').copyFileSync('../LICENSE', 'LICENSE')\"",
+    "package": "vsce package"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^5.6.0"
   }
 }

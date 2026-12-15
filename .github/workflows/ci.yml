@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Ninja and Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18
+          echo "CXX_COMPILER=clang++-18" >> "$GITHUB_ENV"
+
+      - name: Install Ninja (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install ninja -y --no-progress
+          echo "CXX_COMPILER=clang++" >> "$env:GITHUB_ENV"
+
+      # Builds the CLI, the unit tests and samples/vector_bench.cpp, whose
+      # POST_BUILD step runs simd-lens-cli on the sample's optimization record.
+      - name: Configure
+        run: cmake --preset clang -DCMAKE_CXX_COMPILER=${{ env.CXX_COMPILER }}
+      - name: Build
+        run: cmake --build --preset clang
+      - name: Unit tests
+        run: ctest --preset clang
+
+      - name: Check the sample's simd-lens.json
+        shell: bash
+        run: |
+          node -e '
+            const j = require("./build/simd-lens.json");
+            const remarks = j.files["samples/vector_bench.cpp"]?.remarks ?? [];
+            const loops = remarks.filter((r) => r.pass === "loop-vectorize");
+            const count = (s) => loops.filter((r) => r.status === s).length;
+            console.log(`version ${j.version}: ${loops.length} loops, ${count("vectorized")} vectorized, ${count("missed")} missed, ${count("partial")} partial`);
+            if (j.version !== 2 || count("vectorized") === 0 || count("missed") === 0 || loops.some((r) => r.end_line == null)) {
+              console.error(JSON.stringify(j, null, 2));
+              process.exit(1);
+            }'
+
+  extension:
+    name: Extension
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+      - uses: actions/upload-artifact@v5
+        with:
+          name: simd-lens-vsix
+          path: extension/*.vsix
+          if-no-files-found: error
