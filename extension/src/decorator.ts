@@ -60,7 +60,7 @@ export class Decorator implements vscode.Disposable {
       const lastLine = editor.document.lineCount - 1;
       for (const [line, remarks] of this.store.remarksByLine(state)) {
         if (line < 0 || line > lastLine) continue;
-        const sev = worst(remarks.map((r) => severityOf(r, settings, state.record.vtuneAvailable)));
+        const sev = worst(remarks.map((r) => severityOf(r, settings, state.record.profileAvailable)));
         if (sev) ranges.get(sev)!.push(new vscode.Range(line, 0, line, 0));
       }
     }

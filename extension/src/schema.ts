@@ -3,9 +3,13 @@
 
 export type Status = 'vectorized' | 'missed' | 'partial';
 
-export interface VTuneStats {
-  cpu_time_sec: number;
+export type ProfileSource = 'vtune' | 'perf';
+
+/** Profile data of one entry. Seconds and CPI come from VTune, samples from perf. */
+export interface ProfileStats {
+  cpu_time_sec: number | null;
   cpu_time_percent: number;
+  samples: number | null;
   cpi_rate: number | null;
 }
 
@@ -19,7 +23,7 @@ export interface RemarkEntry {
   interleave_count: number | null;
   instances: { vectorized: number; missed: number };
   messages: string[];
-  vtune: VTuneStats | null;
+  profile: ProfileStats | null;
 }
 
 export interface FileEntry {
@@ -32,11 +36,11 @@ export interface SimdLensReport {
   generator: string;
   generated_at: string;
   workspace_root: string;
-  vtune_available: boolean;
+  profile_source: ProfileSource | null;
   files: Record<string, FileEntry>;
 }
 
-export const SUPPORTED_VERSION = 1;
+export const SUPPORTED_VERSION = 2;
 
 const STATUSES: ReadonlySet<string> = new Set(['vectorized', 'missed', 'partial']);
 
@@ -54,12 +58,13 @@ function parseRemark(v: unknown): RemarkEntry | undefined {
   if (typeof line !== 'number' || !Number.isInteger(line) || line < 1) return undefined;
   if (typeof v.status !== 'string' || !STATUSES.has(v.status)) return undefined;
   const instances = isObject(v.instances) ? v.instances : {};
-  let vtune: VTuneStats | null = null;
-  if (isObject(v.vtune)) {
-    vtune = {
-      cpu_time_sec: numOrNull(v.vtune.cpu_time_sec) ?? 0,
-      cpu_time_percent: numOrNull(v.vtune.cpu_time_percent) ?? 0,
-      cpi_rate: numOrNull(v.vtune.cpi_rate),
+  let profile: ProfileStats | null = null;
+  if (isObject(v.profile)) {
+    profile = {
+      cpu_time_sec: numOrNull(v.profile.cpu_time_sec),
+      cpu_time_percent: numOrNull(v.profile.cpu_time_percent) ?? 0,
+      samples: numOrNull(v.profile.samples),
+      cpi_rate: numOrNull(v.profile.cpi_rate),
     };
   }
   return {
@@ -75,7 +80,7 @@ function parseRemark(v: unknown): RemarkEntry | undefined {
       missed: numOrNull(instances.missed) ?? 0,
     },
     messages: Array.isArray(v.messages) ? v.messages.filter((m): m is string => typeof m === 'string') : [],
-    vtune,
+    profile,
   };
 }
 
@@ -84,7 +89,11 @@ export function parseReport(text: string): SimdLensReport {
   const raw: unknown = JSON.parse(text);
   if (!isObject(raw)) throw new Error('top level is not an object');
   if (raw.version !== SUPPORTED_VERSION) {
-    throw new Error(`unsupported schema version ${String(raw.version)} (expected ${SUPPORTED_VERSION})`);
+    const hint =
+      typeof raw.version === 'number' && raw.version < SUPPORTED_VERSION
+        ? '; regenerate it with a newer simd-lens-cli'
+        : '; update the SIMD Lens extension';
+    throw new Error(`unsupported schema version ${String(raw.version)} (expected ${SUPPORTED_VERSION})${hint}`);
   }
   if (!isObject(raw.files)) throw new Error('"files" is missing');
   const files: Record<string, FileEntry> = {};
@@ -98,7 +107,7 @@ export function parseReport(text: string): SimdLensReport {
     generator: typeof raw.generator === 'string' ? raw.generator : '',
     generated_at: typeof raw.generated_at === 'string' ? raw.generated_at : '',
     workspace_root: typeof raw.workspace_root === 'string' ? raw.workspace_root : '',
-    vtune_available: raw.vtune_available === true,
+    profile_source: raw.profile_source === 'vtune' || raw.profile_source === 'perf' ? raw.profile_source : null,
     files,
   };
 }

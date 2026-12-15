@@ -1,7 +1,7 @@
 # simd-lens 技術仕様書
 
 ## 1. 概要
-`simd-lens` は、C++コンパイラ（Clang / Intel `icpx`）が出力する最適化レコード（`*.opt.yaml`）と、Intel VTune Profiler のホットスポット解析結果（CSV）を統合し、VS Code のエディタ上に **「SIMD化の成否」と「実行コストの重み付け」を可視化する** 開発者向けツールである。表示はビルド（およびプロファイル）完了ごとに自動更新される。
+`simd-lens` は、C++コンパイラ（Clang / Intel `icpx`）が出力する最適化レコード（`*.opt.yaml`）と、プロファイラのホットスポット解析結果（Intel VTune Profiler の CSV、または Linux `perf report` の出力）を統合し、VS Code のエディタ上に **「SIMD化の成否」と「実行コストの重み付け」を可視化する** 開発者向けツールである。表示はビルド（およびプロファイル）完了ごとに自動更新される。
 
 ### 解決する課題
 * コンパイラの `-Rpass` ログは情報量が多すぎ、実行時間のほとんどを占めないコールドコードの警告がノイズになる。
@@ -19,14 +19,15 @@
 ```text
 [Build & Profile Artifacts]
   ├── build/**/*.opt.yaml   (Clang / icpx -fsave-optimization-record=yaml)
-  └── vtune_report.csv      (vtune -report hotspots -group-by=source-line -format=csv)
+  ├── hotspots.csv          (vtune -report hotspots -group-by=source-line -format=csv)  ┐ どちらか一方
+  └── perf.txt              (perf report --stdio --sort srcline ...)                   ┘ (オプション)
                                     │
                                     ▼
 [1. simd-lens-cli (C++23)]
   ・YAML / CSV の高速パース
   ・WSL2 (/mnt/c/...) ⇔ Windows (C:\...) パス正規化 & ワークスペース相対パス変換
   ・!Analysis レコードの missed レコードへの紐付け、同一行イベントの集約
-  ・ソース簡易字句走査によるループ行範囲の特定と VTune CPU時間の範囲合算 (M2)
+  ・ソース簡易字句走査によるループ行範囲の特定とプロファイル（CPU時間）の範囲合算
   ・ソースファイルの軽量ハッシュ算出
   ・統一JSON (`build/simd-lens.json`) の出力（生データのみ）
                                     │
@@ -36,7 +37,8 @@
   ・severity 判定・サマリー集計（設定閾値に基づく動的計算）
   ・TextEditorDecorationType による行背景・ガターアイコン描画
   ・ソースハッシュ照合による古いデータの検出、編集中の行番号追従
-  ・HoverProvider による詳細メッセージ・SIMD幅・VTune統計のツールチップ表示
+  ・HoverProvider による詳細メッセージ・SIMD幅・プロファイル統計のツールチップ表示
+  ・Problems パネル診断、ステータスバーでのプロジェクト全体の SIMD 化率表示
 ```
 
 ---
@@ -52,9 +54,11 @@ simd-lens/
 │   │   ├── schema.hpp          # 出力JSONデータ構造・JSONシリアライザ
 │   │   ├── yaml_parser.hpp     # .opt.yaml パーサー
 │   │   ├── aggregator.hpp      # !Analysis 紐付け・同一行集約
+│   │   ├── profile.hpp         # プロファイル行の共通データ構造
 │   │   ├── vtune_parser.hpp    # VTune CSV パーサー
+│   │   ├── perf_parser.hpp     # perf report パーサー
 │   │   ├── loop_scanner.hpp    # ループ行範囲の簡易字句走査
-│   │   ├── profile_join.hpp    # VTune 行とリマークの結合
+│   │   ├── profile_join.hpp    # プロファイル行とリマークの結合
 │   │   ├── hash.hpp            # FNV-1a ハッシュ
 │   │   └── path_normalizer.hpp # WSL2/Windows パス正規化
 │   ├── src/
@@ -71,6 +75,8 @@ simd-lens/
 │       ├── decorator.ts        # エディタ装飾・色分けロジック
 │       ├── hover.ts            # ホバーツールチップ生成
 │       ├── problems.ts         # Problems パネル連携
+│       ├── status.ts           # ステータスバー (SIMD化率・ホットスポット解消率)
+│       ├── messages.ts         # 理由の選択・メッセージ分類・プロファイル表示文字列 (vscode 非依存)
 │       ├── anchor.ts           # ホバー・診断の位置 (ループキーワード) (vscode 非依存)
 │       ├── settings.ts         # 設定値の読み出し
 │       ├── schema.ts           # JSONスキーマ型・検証 (vscode 非依存)
@@ -128,7 +134,10 @@ simd-lens/
     * 要素内のネストした `DebugLoc` はメッセージ連結の対象外。
 * **スカラー表記**: プレーン、シングルクォート（`''` でエスケープ）、ダブルクォート（`\n` 等のエスケープ）に対応する。
 
-### 4.2 入力データ2: VTune ホットスポット CSV（オプション, M2）
+### 4.2 入力データ2: プロファイル（オプション）
+VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力できる（両方の同時指定は入力エラー）。どちらも「ソースファイル × 行」ごとの重みの表に変換され（`profile.hpp`）、§5.4 の同じロジックで結合される。
+
+#### 4.2.1 VTune ホットスポット CSV
 * **生成コマンド**:
   ```bash
   vtune -report hotspots -r <result_dir> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv
@@ -140,23 +149,41 @@ simd-lens/
   * `CPI Rate`（**列が存在する場合のみ**パース。無ければ `null`）
 * **区切り文字**はヘッダー行から自動判定する（カンマ → タブ → セミコロン）。RFC 4180 のクォート、先頭の UTF-8 BOM、CRLF に対応する。
 * **`cpu_time_percent` は CSV の列に依存せず、CLI が「CSV 全行の `CPU Time` 合計」に対する割合として算出する。** ソース行に結び付かない行（`[Unknown]`、システムモジュール等）も分母に含める。
-* **ファイルの対応付け**: VTune の `Source File` はファイル名のみのことがあるため、
+* **ファイルの対応付け**（perf の `<file>` も同じ規則）: VTune の `Source File` はファイル名のみのことがあるため、
   * 絶対パスなら §5.1 の正規化後に完全一致で対応付ける。
   * それ以外（`solver.cpp`、`src/solver.cpp`）は、出力対象ファイルの絶対パスの **末尾一致**（`/` 区切り単位）で対応付ける。複数のファイルに一致する場合は誤結合を避けるためその行を捨て、件数を警告する。
   * 出力対象（リマークを持つファイル）に一致しない行は無視する。
 * 必須列が無い CSV は入力エラー（終了コード `1`）とする。
 * **未検証事項**: 列名・単位は実機の CSV で未確認（開発環境に VTune が無いため）。動作確認用に、実測値ではない合成データ `samples/hotspots.synthetic.csv` を同梱する。
+* 重みは `CPU Time`（秒）。`cpu_time_sec` と `cpi_rate` が得られる。
+
+#### 4.2.2 Linux `perf report`
+* **生成コマンド**（CPU 時間ベースのサンプリング。WSL2 などハードウェアイベントが使えない環境でも動く `cpu-clock` を推奨）:
+  ```bash
+  perf record -e cpu-clock -F 999 -o perf.data ./app
+  perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 \
+              --addr2line-style=addr2line > perf.txt
+  ```
+  * バイナリは `-gline-tables-only` 以上のデバッグ情報付きでビルドしておく（`srcline` の解決に必要）。
+  * `--addr2line-style=addr2line`: perf 7.3.9（Arch Linux）+ Clang 23 の組み合わせでは、既定の libdw 方式（および llvm 方式）で行番号を解決できず、`srcline` が `main+1056` のような「シンボル+オフセット」になった。binutils の `addr2line` 方式では正しく `vector_bench.cpp:12` が得られたため、これを推奨コマンドに含める。
+  * 実測時の `srcline` はファイル名のみ（`vector_bench.cpp:12`）だった。§4.2.1 の末尾一致で対応付けられる。
+* **形式**: `#` で始まる行はコメント。データ行は `<overhead>%  [<samples>]  <file>:<line>`。`<file>:<line>` の後ろの ` (discriminator N)` は無視する。`??:0`、`[unknown]` 等の行は結合対象外だが分母には含める。
+* **重み**: `sample` 列があればサンプル数、無ければ overhead（%）。`cpu_time_percent` は全データ行の重みの合計に対する割合として CLI が算出する。
+* perf からは秒数と CPI は得られないため、`cpu_time_sec` と `cpi_rate` は `null`、`samples` にサンプル数を入れる。
+* データ行が1行も無い場合は入力エラー（終了コード `1`）とする。
+* データ行はあるがソース行に解決できた行が1つも無い場合（全行がシンボル+オフセット等）は、`--addr2line-style=addr2line` とデバッグ情報を案内する警告を出して続行する。
+* **検証状況**: WSL2（Arch Linux, perf 7.3.9, `cpu-clock`）で `samples/vector_bench.cpp` を計測し、上記コマンドの実出力で結合まで確認済み。
 
 ### 4.3 中間出力フォーマット (`simd-lens.json`)
 CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。**判定結果（`severity`）と集計（`summary`）は含めない。**
 
 ```json
 {
-  "version": 1,
-  "generator": "simd-lens-cli 0.1.0",
+  "version": 2,
+  "generator": "simd-lens-cli 0.2.0",
   "generated_at": "2026-12-15T16:45:00Z",
   "workspace_root": "/home/user/projects/target-repo",
-  "vtune_available": true,
+  "profile_source": "vtune",
   "files": {
     "src/solver.cpp": {
       "hash": "fnv1a32:9f3c2b1a",
@@ -173,9 +200,10 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
           "messages": [
             "vectorized loop (vectorization width: 8, interleaved count: 2)"
           ],
-          "vtune": {
+          "profile": {
             "cpu_time_sec": 1.42,
             "cpu_time_percent": 38.5,
+            "samples": null,
             "cpi_rate": 0.41
           }
         },
@@ -192,7 +220,7 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
             "loop not vectorized",
             "loop not vectorized: cannot identify array bounds"
           ],
-          "vtune": null
+          "profile": null
         }
       ]
     }
@@ -202,17 +230,19 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
 
 | フィールド | 型 | 説明 |
 | :--- | :--- | :--- |
-| `version` | `int` | スキーマバージョン。現行 `1`。 |
-| `vtune_available` | `bool` | VTune CSV を入力したか。拡張の `hideColdWarnings` 判定に使う。 |
+| `version` | `int` | スキーマバージョン。現行 `2`。拡張は一致するバージョンのみ読み込み、古い場合は CLI の更新を促す。 |
+| `profile_source` | `"vtune" \| "perf" \| null` | 入力したプロファイルの種類。`null` = プロファイル無し。拡張の `hideColdWarnings` 判定と表示に使う。 |
 | `files` のキー | `string` | ワークスペース相対パス（`/` 区切り）。`--include-external` 時のワークスペース外ファイルは正規化済み絶対パス。 |
 | `hash` | `string` | ソースファイルの `fnv1a32:<8桁hex>`（§5.5）。読めない場合 `null`。 |
 | `line` / `column` | `int` | 1 始まり。`column` は `0` = 不明。 |
-| `end_line` | `int \| null` | ループの終了行（§5.4）。`slp-vectorizer`、または特定不能の場合 `null`。VTune の有無にかかわらず算出する。 |
+| `end_line` | `int \| null` | ループの終了行（§5.4）。`slp-vectorizer`、または特定不能の場合 `null`。プロファイルの有無にかかわらず算出する。 |
 | `status` | `"vectorized" \| "missed" \| "partial"` | §5.3 の集約結果。 |
 | `vector_width` / `interleave_count` | `int \| null` | `vectorized` インスタンスの最大値。`slp-vectorizer` および `missed` のみの場合は `null`。 |
 | `instances` | `object` | 集約された `!Passed` / `!Missed` レコード数。 |
 | `messages` | `string[]` | 重複排除済みメッセージ（出現順）。`!Analysis` 由来の理由を含む。 |
-| `vtune` | `object \| null` | VTune データ。対応データが無い、または VTune 未入力の場合 `null`。`cpi_rate` は `number \| null`。 |
+| `profile` | `object \| null` | プロファイルデータ。対応データが無い、またはプロファイル未入力の場合 `null`。`cpu_time_percent: number` は必須。`cpu_time_sec` / `cpi_rate`（VTune のみ）と `samples`（perf のみ）は `number \| null`。 |
+
+* **version 1 からの変更**（M3）: perf 対応に伴い `vtune` → `profile`、`vtune_available` → `profile_source` に改名し、`cpu_time_sec` を nullable に、`samples` を追加した。
 
 * JSON は一時ファイルへ書き込んだ後にリネームして置き換える（拡張が書きかけのファイルを読まないようにするため）。
 
@@ -221,7 +251,7 @@ CLIが生成し、VS Code拡張が読み込む正規化済みJSONスキーマ。
 ## 5. コアロジック仕様
 
 ### 5.1 パス正規化 (`path_normalizer`)
-WSL2 環境でコンパイル・VTune計測を行い、Windows 側の VS Code (Remote - WSL) で閲覧するケースに対応するため、**文字列ベースの変換を優先**し、以下の順で正規化する。
+WSL2 環境でコンパイル・プロファイル計測を行い、Windows 側の VS Code (Remote - WSL) で閲覧するケースに対応するため、**文字列ベースの変換を優先**し、以下の順で正規化する。
 1. バックスラッシュ `\` を `/` に統一。
 2. CLI 実行ホストの形式へ変換する。Windows ホストでは `/mnt/<drive>/...` → `<DRIVE>:/...`、POSIX ホストでは `<drive>:/...` → `/mnt/<drive>/...`。ドライブレターは Windows 形式で大文字に統一する。
 3. 相対パス（`DebugLoc.File` がコンパイル時カレントディレクトリ基準の場合）は、`--build-dir` → `--workspace` → `.opt.yaml` のあるディレクトリの順に基準ディレクトリを試し、最初に実在したものを採用する。いずれも実在しなければ `--build-dir` 基準とする。
@@ -233,10 +263,10 @@ WSL2 環境でコンパイル・VTune計測を行い、Windows 側の VS Code (R
 ### 5.2 重要度（`severity`）判定ルール（拡張側で計算）
 VS Code拡張側の描画色およびフィルタリングを決定するロジック。閾値 `T` は `simdLens.hotspotThresholdPercent`（デフォルト `5.0`）。
 
-| ステータス (`status`) | VTune CPU時間割合 (`cpu_time_percent`) | 判定 (`severity`) | エディタ表示スタイル |
+| ステータス (`status`) | CPU時間割合 (`profile.cpu_time_percent`) | 判定 (`severity`) | エディタ表示スタイル |
 | :--- | :--- | :--- | :--- |
 | `missed` / `partial` | `>= T`（ホットスポット） | **`critical`** | 赤系ハイライト + 警告アイコン（最優先修正対象） |
-| `missed` / `partial` | `< T` または VTuneデータなし | **`warning`** | 黄/橙系ハイライト（静的なSIMD化失敗） |
+| `missed` / `partial` | `< T` またはプロファイルなし | **`warning`** | 黄/橙系ハイライト（静的なSIMD化失敗） |
 | `vectorized` | 任意 | **`good`** | 緑系ハイライト（SIMD化成功） |
 
 * **サマリー集計**（ベクトル化数・失敗数・critical 数など）も拡張側で同じ閾値を使って計算する。
@@ -255,14 +285,15 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
    * `vector_width` / `interleave_count` は `vectorized` インスタンスの最大値。`column` は最小値（`0` を除く）。
    * `instances` に `!Passed` / `!Missed` の件数を記録する。
 
-### 5.4 ループ行範囲の特定と VTune 結合 (M2)
-`loop-vectorize` の `DebugLoc` はループ先頭（`for` / `while` / `do` の行）を指すのに対し、VTune の CPU 時間はループ本体の各行に計上されるため、行の完全一致では結合できない。CLI は以下を行う。
+### 5.4 ループ行範囲の特定とプロファイル結合
+`loop-vectorize` の `DebugLoc` はループ先頭（`for` / `while` / `do` の行）を指すのに対し、プロファイラの CPU 時間はループ本体の各行に計上されるため、行の完全一致では結合できない。CLI は以下を行う。
 1. 対象ソースを簡易字句走査し、コメント（`//`, `/* */`）・文字列/文字リテラル（raw string を含む）・プリプロセッサ行をスキップする。
 2. **`DebugLoc` の行にある**最初のループキーワード（`for` / `while` / `do`）を起点に（別の行のループと取り違えないよう、後続行は探さない。`do-while` を閉じる `} while` はループ先頭とみなさない）、
    * `for` / `while`: 条件部の `( ... )` の対応を取り、続く本体が `{` なら対応する `}` の行、単文ならその文を終える `;` の行を `end_line` とする（ネストしたループ・`if` 等の単文も再帰的に辿る）。
    * `do`: 本体の終端後に続く `while ( ... ) ;` の行を `end_line` とする。
-3. ループ範囲 `[line, end_line]` 内の VTune `CPU Time` を合算し、`cpu_time_percent` を算出する。範囲を特定できない場合は `line` 単独で結合する。範囲内に VTune の行が1つも無ければ `vtune` は `null`。
-   * `cpi_rate` は範囲内の各行の CPI を CPU 時間で重み付けした平均とする（サイクル数・命令数が CSV に無いため）。
+3. ループ範囲 `[line, end_line]` 内のプロファイルの重み（VTune は CPU 秒、perf はサンプル数）を合算し、`cpu_time_percent` を算出する。範囲を特定できない場合は `line` 単独で結合する。範囲内にプロファイルの行が1つも無ければ `profile` は `null`。
+   * `cpu_time_sec`（VTune）と `samples`（perf）は範囲内の合計。
+   * `cpi_rate` は範囲内の各行の CPI を重みで加重平均した値とする（サイクル数・命令数が CSV に無いため）。
    * ネストしたループでは、外側ループの範囲に内側ループの時間も含まれる（「そのループ内で費やされた時間」を表すため）。
    * 出力値は `cpu_time_sec` を小数4桁、`cpu_time_percent` を2桁、`cpi_rate` を3桁に丸める。
 4. `slp-vectorizer` のエントリは行の完全一致で結合する。
@@ -287,7 +318,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 ### 6.1 設定項目 (`contributes.configuration`)
 * `simdLens.jsonPath`: 監視する `simd-lens.json` のパス（デフォルト: `${workspaceFolder}/build/simd-lens.json`）
 * `simdLens.hotspotThresholdPercent`: `critical` と判定する最小CPU時間割合（デフォルト: `5.0`）
-* `simdLens.hideColdWarnings`: `true` の場合、VTuneデータが存在する状態（`vtune_available: true`）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
+* `simdLens.hideColdWarnings`: `true` の場合、プロファイルが存在する状態（`profile_source` が `null` でない）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
 * `simdLens.showSlpMissed`: `slp-vectorizer` の `missed` を表示する（デフォルト: `false`）
 * `simdLens.enabled`: マーキング表示のON/OFFトグル（デフォルト: `true`）
 
@@ -305,9 +336,20 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 ### 6.3 ホバー表示内容
 マーカーの付いた行の **ループキーワード（`for` / `while` / `do`、コメント・文字列内を除く最初のもの）** にマウスカーソルを合わせると、Markdown形式で以下を表示する。キーワードの無い行（`slp-vectorizer` の行など）では行の最初のトークンを対象とする。行全体を対象にしないのは、同じ行の変数などに対する言語サーバー（clangd 等）のホバーと重ならないようにするためである。同一行に複数 pass のエントリがあれば全て表示する：
 * **ステータスバッジ**: `✅ Vectorized (Width: 8, Interleave: 2)`、`⚠️ Partially Vectorized (1/2 instances)` または `❌ Missed Vectorization`
-* **VTune プロファイル情報**（存在時）とループ範囲: `CPU Time: 2.10s (56.9%) | CPI: 1.15 · Loop: lines 87–95`
-* **コンパイラ解析理由**: 箇条書きで原因とヒントを表示
+* **プロファイル情報**（存在時）とループ範囲:
+  * VTune: `CPU Time: 2.10s (56.9%) | CPI: 1.15 · Loop: lines 87–95`
+  * perf: `CPU: 49.1% · 4,910 samples (perf) · Loop: lines 87–95`
+* **コンパイラ解析理由**: 箇条書きで原因とヒントを表示。`partial` では「Vectorized instances」「Missed instances」の見出しで成功側と失敗側のメッセージを分ける（成功メッセージ `vectorized loop (...)` / `SLP vectorized ...` の文面で判別する）。
 * **古いデータの警告**（ハッシュ不一致時）: 「ソースがビルド後に変更されています。再ビルドしてください」
+
+### 6.4 ステータスバー
+JSON が読み込まれていて `simdLens.enabled` が `true` のとき、ステータスバー左側に表示する。クリックで `simdLens.showHotspots` を実行する。
+* 表示: `SIMD 6/10 · Hot 1/3`
+  * **SIMD化率**: `loop-vectorize` エントリのうち `vectorized` の数 / 全数（`partial` は未達として数える。`slp-vectorizer` はループではないため対象外）。
+  * **ホットスポット解消率**（プロファイルがある場合のみ）: `profile.cpu_time_percent >= simdLens.hotspotThresholdPercent` のループのうち `vectorized` の数 / 全数。
+* ツールチップ: 両方の割合（%）、`partial` の数、閾値とプロファイルの種類。プロファイルが無い場合は `--vtune-csv` / `--perf-report` の案内。
+* アクティブなファイルが古い（§5.5）場合はアイコンを警告に変え、ツールチップで再ビルドを促す。
+* 表示・非表示の設定（`hideColdWarnings`, `showSlpMissed`）には影響されない（プロジェクト全体の実績値を示すため）。
 
 ---
 
@@ -317,14 +359,14 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 simd-lens-cli \
   --workspace /path/to/repo \
   --build-dir /path/to/repo/build \
-  [--vtune-csv /path/to/repo/build/hotspots.csv] \
+  [--vtune-csv /path/to/repo/build/hotspots.csv | --perf-report /path/to/perf.txt] \
   [--output /path/to/repo/build/simd-lens.json] \
   [--include-external] \
   [--clean-yaml]
 ```
 * `--build-dir` 以下を再帰的に探索し、全ての `*.opt.yaml` を読み込む。
 * `--output` 省略時は `<build-dir>/simd-lens.json`。
-* `--vtune-csv` は省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`vtune_available: false`）。
+* `--vtune-csv` / `--perf-report` は省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`profile_source: null`）。同時指定は入力エラー。
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
 * `--clean-yaml`: 古い `.opt.yaml` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
@@ -348,5 +390,6 @@ simd-lens-cli \
   * `simd-lens-ext`: `critical`（赤ハイライト）表示、`hideColdWarnings` 設定、Problemsパネル連携の実装。
   * 残作業: 実機の VTune CSV で列名・単位・`Source File` の形式を確認する（§4.2 未検証事項）。
 * **Milestone 3 (実践機能拡張)**
-  * ステータスバーへの「プロジェクト全体のSIMD化率 / ホットスポット解消率」表示。
-  * Linux `perf report` 出力のインポート対応。
+  * ステータスバーへの「プロジェクト全体のSIMD化率 / ホットスポット解消率」表示（§6.4）。
+  * Linux `perf report` 出力のインポート対応（§4.2.2）。JSON スキーマを version 2 に更新（§4.3）。
+  * `partial` のホバーで成功・失敗インスタンスのメッセージを分けて表示（§6.3）。

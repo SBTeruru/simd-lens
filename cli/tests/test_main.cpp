@@ -10,6 +10,7 @@
 #include "simd_lens/hash.hpp"
 #include "simd_lens/loop_scanner.hpp"
 #include "simd_lens/path_normalizer.hpp"
+#include "simd_lens/perf_parser.hpp"
 #include "simd_lens/profile_join.hpp"
 #include "simd_lens/schema.hpp"
 #include "simd_lens/vtune_parser.hpp"
@@ -281,15 +282,16 @@ TEST(json_output) {
     r.messages = {"say \"hi\"\\"};
     rep.files["src/a.cpp"] = FileEntry{std::string("fnv1a32:00000000"), {r}};
     const std::string j = to_json(rep);
-    CHECK(j.contains("\"version\": 1"));
-    CHECK(j.contains("\"vtune_available\": false"));
+    CHECK(j.contains("\"version\": 2"));
+    CHECK(j.contains("\"profile_source\": null"));
     CHECK(j.contains("\"src/a.cpp\": {"));
     CHECK(j.contains("\"status\": \"partial\""));
     CHECK(j.contains("\"vector_width\": 8"));
     CHECK(j.contains("\"interleave_count\": null"));
     CHECK(j.contains("\"end_line\": null"));
     CHECK(j.contains("\"say \\\"hi\\\"\\\\\""));
-    CHECK(j.contains("\"vtune\": null"));
+    CHECK(j.contains("\"profile\": null"));
+    CHECK(!j.contains("vtune"));
     CHECK(!j.contains("severity"));
 
     Report empty;
@@ -347,22 +349,22 @@ TEST(vtune_csv_parsing) {
     CHECK(r.table.has_value());
     if (!r.table) return;
     CHECK_EQ(r.table->rows.size(), std::size_t{2});
-    CHECK_EQ(r.table->total_cpu_time, 4.0);
-    CHECK(r.table->has_cpi);
+    CHECK_EQ(r.table->total_weight, 4.0);
+    CHECK_EQ(r.table->source, std::string("vtune"));
     CHECK_EQ(r.table->rows[0].source_line, 12);
     CHECK_EQ(r.table->rows[0].cpi_rate.value_or(-1), 0.5);
     CHECK_EQ(r.table->rows[1].source_file, std::string("dir, with comma/vector_bench.cpp"));
     CHECK(!r.table->rows[1].cpi_rate.has_value());
 
     const auto tabs = parse_vtune_csv("Source File\tSource Line\tCPU Time\na.cpp\t3\t0.25\n");
-    CHECK(tabs.table && tabs.table->rows.size() == 1 && !tabs.table->has_cpi);
+    CHECK(tabs.table && tabs.table->rows.size() == 1 && !tabs.table->rows[0].cpi_rate);
 
     const auto bad = parse_vtune_csv("Function,CPU Time\nf,1\n");
     CHECK(!bad.table);
     CHECK(bad.error.contains("Source File"));
 }
 
-TEST(vtune_join_sums_loop_range) {
+TEST(profile_join_sums_loop_range) {
     std::map<std::string, FileEntry> files;
     Remark loop;
     loop.line = 10;
@@ -377,40 +379,100 @@ TEST(vtune_join_sums_loop_range) {
     files["lib/b.cpp"].remarks = {loop};
     files["other/b.cpp"].remarks = {loop};
 
-    VTuneTable t;
-    t.total_cpu_time = 10.0;
-    t.has_cpi = true;
+    const auto row = [](std::string file, int line, double sec, std::optional<double> cpi) {
+        return ProfileRow{std::move(file), line, sec, sec, std::nullopt, cpi};
+    };
+    ProfileTable t;
+    t.source = "vtune";
+    t.total_weight = 10.0;
     t.rows = {
-        {"a.cpp", 10, 1.0, 1.0},  // header line
-        {"a.cpp", 11, 3.0, 0.5},  // body
-        {"a.cpp", 13, 9.0, 2.0},  // after the loop
-        {"a.cpp", 20, 0.5, std::nullopt},
-        {"b.cpp", 11, 1.0, 1.0},       // ambiguous: lib/b.cpp and other/b.cpp
-        {"lib/b.cpp", 11, 2.0, 1.0},   // suffix disambiguates
-        {"C:\\w\\src\\a.cpp", 12, 1.0, 1.0},  // absolute
-        {"gone.cpp", 1, 1.0, 1.0},
+        row("a.cpp", 10, 1.0, 1.0),  // header line
+        row("a.cpp", 11, 3.0, 0.5),  // body
+        row("a.cpp", 13, 9.0, 2.0),  // after the loop
+        row("a.cpp", 20, 0.5, std::nullopt),
+        row("b.cpp", 11, 1.0, 1.0),      // ambiguous: lib/b.cpp and other/b.cpp
+        row("lib/b.cpp", 11, 2.0, 1.0),  // suffix disambiguates
+        row("C:\\w\\src\\a.cpp", 12, 1.0, 1.0),  // absolute
+        row("gone.cpp", 1, 1.0, 1.0),
     };
     const auto host = [](std::string_view p) { return path::to_host_form(p, kWindowsHost); };
     const std::map<std::string, std::string> key_to_abs = {{"src/a.cpp", host("C:/w/src/a.cpp")},
                                                            {"lib/b.cpp", host("C:/w/lib/b.cpp")},
                                                            {"other/b.cpp", host("C:/w/other/b.cpp")}};
-    const auto st = attach_vtune(t, files, key_to_abs,
+    const auto st = attach_profile(t, files, key_to_abs,
                                  [](std::string_view p) { return path::lexically_normal(p); }, true);
     CHECK_EQ(st.matched_rows, std::size_t{6});
     CHECK_EQ(st.ambiguous_rows, std::size_t{1});
     CHECK_EQ(st.unmatched_rows, std::size_t{1});
 
     const auto& a = files["src/a.cpp"].remarks;
-    CHECK(a[0].vtune.has_value());
-    if (a[0].vtune) {
-        CHECK_EQ(a[0].vtune->cpu_time_sec, 5.0);       // lines 10-12: 1 + 3 + 1
-        CHECK_EQ(a[0].vtune->cpu_time_percent, 50.0);  // of the 10 s total
-        CHECK_EQ(a[0].vtune->cpi_rate.value_or(-1), 0.7);  // (1*1 + 0.5*3 + 1*1) / 5
+    CHECK(a[0].profile.has_value());
+    if (a[0].profile) {
+        CHECK_EQ(a[0].profile->cpu_time_sec.value_or(-1), 5.0);       // lines 10-12: 1 + 3 + 1
+        CHECK_EQ(a[0].profile->cpu_time_percent, 50.0);  // of the 10 s total
+        CHECK_EQ(a[0].profile->cpi_rate.value_or(-1), 0.7);  // (1*1 + 0.5*3 + 1*1) / 5
     }
-    CHECK(a[1].vtune && a[1].vtune->cpu_time_sec == 0.5 && !a[1].vtune->cpi_rate);
-    CHECK(!a[2].vtune.has_value());
-    CHECK(files["lib/b.cpp"].remarks[0].vtune && files["lib/b.cpp"].remarks[0].vtune->cpu_time_sec == 2.0);
-    CHECK(!files["other/b.cpp"].remarks[0].vtune.has_value());
+    CHECK(a[1].profile && a[1].profile->cpu_time_sec == 0.5 && !a[1].profile->samples && !a[1].profile->cpi_rate);
+    CHECK(!a[2].profile.has_value());
+    CHECK(files["lib/b.cpp"].remarks[0].profile && files["lib/b.cpp"].remarks[0].profile->cpu_time_sec == 2.0);
+    CHECK(!files["other/b.cpp"].remarks[0].profile.has_value());
+}
+
+TEST(perf_report_parsing) {
+    // Shape of `perf report --stdio --no-children --sort srcline -F overhead,sample,srcline`.
+    const std::string_view text =
+        "# To display the perf.data header info, please use --header/--header-only options.\n"
+        "#\n"
+        "# Samples: 10K of event 'cpu-clock:ppp'\n"
+        "#\n"
+        "# Overhead       Samples  Source:Line\n"
+        "# ........  ............  ...........\n"
+        "#\n"
+        "    49.10%          4910  vector_bench.cpp:19\n"
+        "    20.00%          2000  /home/u/simd lens/samples/vector_bench.cpp:12 (discriminator 2)\n"
+        "    30.00%          3000  ??:0\n"
+        "     0.90%            90  [unknown]\n"
+        "\n";
+    const auto r = parse_perf_report(text);
+    CHECK(r.table.has_value());
+    if (!r.table) return;
+    CHECK_EQ(r.table->source, std::string("perf"));
+    CHECK_EQ(r.table->total_weight, 10000.0);
+    CHECK_EQ(r.table->rows.size(), std::size_t{2});
+    if (r.table->rows.size() != 2) return;
+    CHECK_EQ(r.table->rows[0].source_file, std::string("vector_bench.cpp"));
+    CHECK_EQ(r.table->rows[0].source_line, 19);
+    CHECK_EQ(r.table->rows[0].samples.value_or(-1), 4910LL);
+    CHECK(!r.table->rows[0].cpu_time_sec.has_value());
+    CHECK_EQ(r.table->rows[1].source_file, std::string("/home/u/simd lens/samples/vector_bench.cpp"));
+    CHECK_EQ(r.table->rows[1].source_line, 12);
+
+    // Without the samples column, rows are weighted by overhead.
+    const auto o = parse_perf_report("  60.00%  a.cpp:3\n  40.00%  b.cpp:4\n");
+    CHECK(o.table && o.table->total_weight == 100.0 && o.table->rows.size() == 2 &&
+          !o.table->rows[0].samples);
+
+    CHECK(!parse_perf_report("# only comments\n").table);
+    CHECK_EQ(r.table->unresolved_rows, std::size_t{2});  // ??:0 and [unknown]
+
+    // perf could not resolve source lines (symbol+offset): parsed, but no rows.
+    const auto sym = parse_perf_report("     0.29%             1  main+1056\n     0.58%             2  main+1065\n");
+    CHECK(sym.table && sym.table->rows.empty() && sym.table->unresolved_rows == 2);
+
+    // Join: perf gives a share and samples, no seconds.
+    std::map<std::string, FileEntry> files;
+    Remark loop;
+    loop.line = 18;
+    loop.end_line = 20;
+    files["samples/vector_bench.cpp"].remarks = {loop};
+    attach_profile(*r.table, files, {{"samples/vector_bench.cpp", "/home/u/simd lens/samples/vector_bench.cpp"}},
+                   [](std::string_view p) { return std::string(p); }, false);
+    const auto& p = files["samples/vector_bench.cpp"].remarks[0].profile;
+    CHECK(p.has_value());
+    if (!p) return;
+    CHECK_EQ(p->cpu_time_percent, 49.1);
+    CHECK_EQ(p->samples.value_or(-1), 4910LL);
+    CHECK(!p->cpu_time_sec && !p->cpi_rate);
 }
 
 }  // namespace

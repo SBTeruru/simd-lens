@@ -1,5 +1,5 @@
 // Picking the compiler message to summarize an entry. No vscode import.
-import type { RemarkEntry } from './schema';
+import type { ProfileSource, RemarkEntry } from './schema';
 
 // Messages of successful instances ("vectorized loop (...)", "SLP vectorized with cost ...").
 const SUCCESS = /^vectorized |SLP vectorized/;
@@ -14,4 +14,24 @@ export function primaryReason(r: RemarkEntry): string {
   const pool = r.status === 'vectorized' || failures.length === 0 ? r.messages : failures;
   const chosen = pool.find((m) => m.includes(': ')) ?? pool[0] ?? '';
   return chosen.split(/\r?\n/, 1)[0];
+}
+
+/** Messages of a partial entry, split into those of vectorized and of missed instances. */
+export function splitMessages(r: RemarkEntry): { vectorized: string[]; missed: string[] } {
+  return {
+    vectorized: r.messages.filter((m) => SUCCESS.test(m)),
+    missed: r.messages.filter((m) => !SUCCESS.test(m)),
+  };
+}
+
+/** "CPU Time: 2.10s (56.9%) | CPI: 1.15" for VTune, "CPU: 49.1% · 4,910 samples (perf)" for perf. */
+export function profileLine(r: RemarkEntry, source: ProfileSource | null): string | undefined {
+  const p = r.profile;
+  if (!p) return undefined;
+  const pct = `${p.cpu_time_percent.toFixed(1)}%`;
+  let s = p.cpu_time_sec !== null ? `CPU Time: ${p.cpu_time_sec.toFixed(2)}s (${pct})` : `CPU: ${pct}`;
+  if (p.samples !== null) s += ` · ${p.samples.toLocaleString('en-US')} samples`;
+  if (p.cpi_rate !== null) s += ` | CPI: ${p.cpi_rate.toFixed(2)}`;
+  if (source === 'perf') s += ' (perf)';
+  return s;
 }

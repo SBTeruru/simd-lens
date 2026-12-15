@@ -25,6 +25,7 @@ add_library(simd_lens_core STATIC
   cli/src/hash.cpp
   cli/src/loop_scanner.cpp
   cli/src/path_normalizer.cpp
+  cli/src/perf_parser.cpp
   cli/src/profile_join.cpp
   cli/src/schema.cpp
   cli/src/vtune_parser.cpp
@@ -52,12 +53,17 @@ endif()
 # after every build (docs/SPECIFICATION.md §7).
 # ---------------------------------------------------------------------------
 if(SIMD_LENS_BUILD_SAMPLES)
-  # Optional VTune hotspots CSV for the sample, e.g. a real profile or
-  # samples/hotspots.synthetic.csv (made-up numbers for trying the UI).
+  # Optional profile for the sample: a VTune hotspots CSV (a real one, or
+  # samples/hotspots.synthetic.csv with made-up numbers) or a perf report.
   set(SIMD_LENS_SAMPLE_VTUNE_CSV "" CACHE FILEPATH "VTune hotspots CSV passed to simd-lens-cli for the sample")
-  set(_simd_lens_vtune_args "")
-  if(SIMD_LENS_SAMPLE_VTUNE_CSV)
-    set(_simd_lens_vtune_args --vtune-csv "${SIMD_LENS_SAMPLE_VTUNE_CSV}")
+  set(SIMD_LENS_SAMPLE_PERF_REPORT "" CACHE FILEPATH "perf report output passed to simd-lens-cli for the sample")
+  set(_simd_lens_profile_args "")
+  if(SIMD_LENS_SAMPLE_VTUNE_CSV AND SIMD_LENS_SAMPLE_PERF_REPORT)
+    message(FATAL_ERROR "Set only one of SIMD_LENS_SAMPLE_VTUNE_CSV and SIMD_LENS_SAMPLE_PERF_REPORT")
+  elseif(SIMD_LENS_SAMPLE_VTUNE_CSV)
+    set(_simd_lens_profile_args --vtune-csv "${SIMD_LENS_SAMPLE_VTUNE_CSV}")
+  elseif(SIMD_LENS_SAMPLE_PERF_REPORT)
+    set(_simd_lens_profile_args --perf-report "${SIMD_LENS_SAMPLE_PERF_REPORT}")
   endif()
 
   add_executable(vector_bench samples/vector_bench.cpp)
@@ -69,7 +75,7 @@ if(SIMD_LENS_BUILD_SAMPLES)
             --workspace "${CMAKE_SOURCE_DIR}"
             --build-dir "${CMAKE_BINARY_DIR}"
             --clean-yaml
-            ${_simd_lens_vtune_args}
+            ${_simd_lens_profile_args}
     COMMENT "simd-lens: updating ${CMAKE_BINARY_DIR}/simd-lens.json"
     VERBATIM)
 endif()

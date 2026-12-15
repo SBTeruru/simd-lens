@@ -11,7 +11,7 @@ import { severityOf } from './severity';
 
 function summary(r: RemarkEntry): string {
   const what = r.status === 'partial' ? 'Partially vectorized' : 'Missed vectorization';
-  const cpu = r.vtune ? ` (CPU ${r.vtune.cpu_time_percent.toFixed(1)}%)` : '';
+  const cpu = r.profile ? ` (CPU ${r.profile.cpu_time_percent.toFixed(1)}%)` : '';
   const reason = primaryReason(r);
   return `${what}${cpu}${reason ? `: ${reason}` : ''}`;
 }
@@ -72,7 +72,7 @@ export class ProblemsReporter implements vscode.Disposable {
     const settings = readSettings(record.uri);
     if (!settings.enabled) return [];
     const visible = record.entry.remarks
-      .map((r, i) => ({ r, i, severity: severityOf(r, settings, record.vtuneAvailable) }))
+      .map((r, i) => ({ r, i, severity: severityOf(r, settings, record.profileAvailable) }))
       .filter((x) => x.severity === 'warning' || x.severity === 'critical');
     if (visible.length === 0) return [];
 

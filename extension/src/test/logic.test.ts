@@ -2,11 +2,51 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { parseReport, type RemarkEntry } from '../schema';
-import { severityOf, summarize, worst, type SeveritySettings } from '../severity';
+import { projectStats, severityOf, summarize, worst, type SeveritySettings } from '../severity';
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
-import { primaryReason } from '../messages';
+import { primaryReason, profileLine, splitMessages } from '../messages';
+
+test('projectStats counts loops and resolved hotspots', () => {
+  const hot = (status: 'vectorized' | 'missed' | 'partial', pct: number) => remark({ status, profile: vt(pct) });
+  const s = projectStats(
+    [
+      {
+        profileAvailable: true,
+        remarks: [hot('vectorized', 20), hot('missed', 30), hot('partial', 6), hot('vectorized', 1), remark({ status: 'missed' }),
+          remark({ pass: 'slp-vectorizer', status: 'vectorized' })],
+      },
+    ],
+    5,
+  );
+  assert.deepEqual(s, { loops: 5, vectorizedLoops: 2, partialLoops: 1, hotLoops: 3, hotVectorized: 1 });
+  const noProfile = projectStats([{ profileAvailable: false, remarks: [remark({ status: 'vectorized' })] }], 5);
+  assert.deepEqual(noProfile, { loops: 1, vectorizedLoops: 1, partialLoops: 0 });
+});
+
+test('profileLine formats VTune and perf data', () => {
+  assert.equal(
+    profileLine(remark({ profile: { cpu_time_sec: 2.1, cpu_time_percent: 56.94, samples: null, cpi_rate: 1.15 } }), 'vtune'),
+    'CPU Time: 2.10s (56.9%) | CPI: 1.15',
+  );
+  assert.equal(
+    profileLine(remark({ profile: { cpu_time_sec: null, cpu_time_percent: 49.1, samples: 4910, cpi_rate: null } }), 'perf'),
+    'CPU: 49.1% · 4,910 samples (perf)',
+  );
+  assert.equal(profileLine(remark({}), null), undefined);
+});
+
+test('splitMessages separates the instances of a partial entry', () => {
+  const r = remark({
+    status: 'partial',
+    messages: ['vectorized loop (vectorization width: 8, interleaved count: 4)', 'loop not vectorized', 'loop not vectorized: call instruction cannot be vectorized'],
+  });
+  assert.deepEqual(splitMessages(r), {
+    vectorized: ['vectorized loop (vectorization width: 8, interleaved count: 4)'],
+    missed: ['loop not vectorized', 'loop not vectorized: call instruction cannot be vectorized'],
+  });
+});
 
 test('primaryReason prefers the specific failure, first line only', () => {
   const partial = remark({
@@ -58,28 +98,28 @@ function remark(over: Partial<RemarkEntry>): RemarkEntry {
     interleave_count: null,
     instances: { vectorized: 0, missed: 1 },
     messages: [],
-    vtune: null,
+    profile: null,
     ...over,
   };
 }
 
-const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, cpi_rate: null });
+const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, samples: null, cpi_rate: null });
 
 test('severity follows the spec table', () => {
-  assert.equal(severityOf(remark({ status: 'vectorized', vtune: vt(90) }), defaults, true), 'good');
-  assert.equal(severityOf(remark({ vtune: vt(5) }), defaults, true), 'critical');
-  assert.equal(severityOf(remark({ status: 'partial', vtune: vt(12) }), defaults, true), 'critical');
-  assert.equal(severityOf(remark({ vtune: vt(4.99) }), defaults, true), 'warning');
+  assert.equal(severityOf(remark({ status: 'vectorized', profile: vt(90) }), defaults, true), 'good');
+  assert.equal(severityOf(remark({ profile: vt(5) }), defaults, true), 'critical');
+  assert.equal(severityOf(remark({ status: 'partial', profile: vt(12) }), defaults, true), 'critical');
+  assert.equal(severityOf(remark({ profile: vt(4.99) }), defaults, true), 'warning');
   assert.equal(severityOf(remark({}), defaults, false), 'warning');
   assert.equal(severityOf(remark({ status: 'partial' }), defaults, false), 'warning');
 });
 
-test('hideColdWarnings only applies with VTune data', () => {
+test('hideColdWarnings only applies with profile data', () => {
   const s = { ...defaults, hideColdWarnings: true };
-  assert.equal(severityOf(remark({ vtune: vt(1) }), s, true), undefined);
+  assert.equal(severityOf(remark({ profile: vt(1) }), s, true), undefined);
   assert.equal(severityOf(remark({}), s, true), undefined);
   assert.equal(severityOf(remark({}), s, false), 'warning');
-  assert.equal(severityOf(remark({ vtune: vt(50) }), s, true), 'critical');
+  assert.equal(severityOf(remark({ profile: vt(50) }), s, true), 'critical');
 });
 
 test('SLP missed is hidden unless enabled', () => {
@@ -93,7 +133,7 @@ test('worst and summarize', () => {
   assert.equal(worst(['good', undefined, 'critical', 'warning']), 'critical');
   assert.equal(worst([undefined]), undefined);
   const s = summarize(
-    [remark({ status: 'vectorized' }), remark({ vtune: vt(30) }), remark({ status: 'partial' }), remark({ pass: 'slp-vectorizer' })],
+    [remark({ status: 'vectorized' }), remark({ profile: vt(30) }), remark({ status: 'partial' }), remark({ pass: 'slp-vectorizer' })],
     defaults,
     true,
   );
@@ -103,9 +143,9 @@ test('worst and summarize', () => {
 test('parseReport validates and drops malformed remarks', () => {
   const r = parseReport(
     JSON.stringify({
-      version: 1,
+      version: 2,
       workspace_root: 'C:/w',
-      vtune_available: false,
+      profile_source: 'perf',
       files: {
         'a.cpp': { hash: 'fnv1a32:00000000', remarks: [{ line: 3, status: 'partial', pass: 'loop-vectorize', messages: ['m', 4] }, { line: 0, status: 'missed' }, { line: 2, status: 'bogus' }] },
         'b.cpp': 'nope',
@@ -116,7 +156,9 @@ test('parseReport validates and drops malformed remarks', () => {
   assert.equal(r.files['a.cpp'].remarks.length, 1);
   assert.deepEqual(r.files['a.cpp'].remarks[0].messages, ['m']);
   assert.equal(r.files['a.cpp'].remarks[0].vector_width, null);
-  assert.throws(() => parseReport('{"version": 2, "files": {}}'), /unsupported schema version/);
+  assert.equal(r.profile_source, 'perf');
+  assert.throws(() => parseReport('{"version": 1, "files": {}}'), /newer simd-lens-cli/);
+  assert.throws(() => parseReport('{"version": 3, "files": {}}'), /update the SIMD Lens extension/);
 });
 
 test('sourceHash matches the CLI (FNV-1a 32, BOM ignored)', () => {

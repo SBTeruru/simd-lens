@@ -67,11 +67,14 @@ void append_remark(std::string& out, const Remark& r, std::string_view ind) {
         append_string(out, r.messages[i]);
     }
     out += r.messages.empty() ? "],\n" : std::format("\n{}  ],\n", ind);
-    out += std::format("{}  \"vtune\": ", ind);
-    if (r.vtune) {
-        out += std::format("{{ \"cpu_time_sec\": {}, \"cpu_time_percent\": {}, \"cpi_rate\": ",
-                           r.vtune->cpu_time_sec, r.vtune->cpu_time_percent);
-        append_optional(out, r.vtune->cpi_rate);
+    out += std::format("{}  \"profile\": ", ind);
+    if (r.profile) {
+        out += "{ \"cpu_time_sec\": ";
+        append_optional(out, r.profile->cpu_time_sec);
+        out += std::format(", \"cpu_time_percent\": {}, \"samples\": ", r.profile->cpu_time_percent);
+        append_optional(out, r.profile->samples);
+        out += ", \"cpi_rate\": ";
+        append_optional(out, r.profile->cpi_rate);
         out += " }";
     } else {
         out += "null";
@@ -91,7 +94,13 @@ std::string to_json(const Report& report) {
     append_string(out, report.generated_at);
     out += ",\n  \"workspace_root\": ";
     append_string(out, report.workspace_root);
-    out += std::format(",\n  \"vtune_available\": {},\n", report.vtune_available);
+    out += ",\n  \"profile_source\": ";
+    if (report.profile_source) {
+        append_string(out, *report.profile_source);
+    } else {
+        out += "null";
+    }
+    out += ",\n";
     out += "  \"files\": {";
     bool first_file = true;
     for (const auto& [key, entry] : report.files) {

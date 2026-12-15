@@ -5,6 +5,7 @@ import type { ReportStore } from './model';
 import type { RemarkEntry } from './schema';
 import { readSettings } from './settings';
 import { severityOf } from './severity';
+import { profileLine, splitMessages } from './messages';
 
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|<>~]/g, '\\$&').replace(/\r?\n/g, '  \n  ');
@@ -27,14 +28,6 @@ export function badge(r: RemarkEntry): string {
   }
 }
 
-export function vtuneLine(r: RemarkEntry): string | undefined {
-  if (!r.vtune) return undefined;
-  const v = r.vtune;
-  let s = `CPU Time: ${v.cpu_time_sec.toFixed(2)}s (${v.cpu_time_percent.toFixed(1)}%)`;
-  if (v.cpi_rate !== null) s += ` | CPI: ${v.cpi_rate.toFixed(2)}`;
-  return s;
-}
-
 export class SimdLensHoverProvider implements vscode.HoverProvider {
   constructor(private readonly store: ReportStore) {}
 
@@ -49,7 +42,7 @@ export class SimdLensHoverProvider implements vscode.HoverProvider {
     const anchor = hoverAnchor(line.text);
     if (!anchor || position.character < anchor.start || position.character >= anchor.end) return undefined;
     const remarks = (this.store.remarksByLine(state).get(position.line) ?? []).filter(
-      (r) => severityOf(r, settings, state.record.vtuneAvailable) !== undefined,
+      (r) => severityOf(r, settings, state.record.profileAvailable) !== undefined,
     );
     if (remarks.length === 0) return undefined;
 
@@ -63,7 +56,7 @@ export class SimdLensHoverProvider implements vscode.HoverProvider {
     remarks.forEach((r, i) => {
       if (i > 0) md.appendMarkdown('\n\n---\n\n');
       md.appendMarkdown(`**${badge(r)}** · \`${r.pass}\`\n\n`);
-      const vt = vtuneLine(r);
+      const vt = profileLine(r, state.record.profileSource);
       // Loop range, moved along with the tracked header line.
       let range = '';
       if (r.end_line !== null && r.end_line > r.line) {
@@ -71,7 +64,19 @@ export class SimdLensHoverProvider implements vscode.HoverProvider {
         range = `Loop: lines ${r.line + shift}–${r.end_line + shift}`;
       }
       if (vt || range) md.appendMarkdown(`${[vt, range].filter(Boolean).join(' · ')}\n\n`);
-      for (const m of r.messages) md.appendMarkdown(`- ${escapeMarkdown(m)}\n`);
+      const list = (messages: string[]) => {
+        for (const m of messages) md.appendMarkdown(`- ${escapeMarkdown(m)}\n`);
+      };
+      if (r.status === 'partial') {
+        // Tell which reasons belong to the instances that failed.
+        const { vectorized, missed } = splitMessages(r);
+        md.appendMarkdown(`*Vectorized instances (${r.instances.vectorized})*\n\n`);
+        list(vectorized);
+        md.appendMarkdown(`\n*Missed instances (${r.instances.missed})*\n\n`);
+        list(missed);
+      } else {
+        list(r.messages);
+      }
     });
     return new vscode.Hover(md, new vscode.Range(position.line, anchor.start, position.line, anchor.end));
   }

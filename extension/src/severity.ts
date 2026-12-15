@@ -16,15 +16,15 @@ const RANK: Record<Severity, number> = { good: 0, warning: 1, critical: 2 };
 export function severityOf(
   remark: RemarkEntry,
   settings: SeveritySettings,
-  vtuneAvailable: boolean,
+  profileAvailable: boolean,
 ): Severity | undefined {
   if (remark.status === 'vectorized') return 'good';
   if (remark.status === 'missed' && remark.pass === 'slp-vectorizer' && !settings.showSlpMissed) {
     return undefined;
   }
-  const pct = remark.vtune?.cpu_time_percent;
+  const pct = remark.profile?.cpu_time_percent;
   if (pct !== undefined && pct >= settings.hotspotThresholdPercent) return 'critical';
-  if (settings.hideColdWarnings && vtuneAvailable) return undefined;
+  if (settings.hideColdWarnings && profileAvailable) return undefined;
   return 'warning';
 }
 
@@ -53,15 +53,53 @@ export interface Summary {
 export function summarize(
   remarks: Iterable<RemarkEntry>,
   settings: SeveritySettings,
-  vtuneAvailable: boolean,
+  profileAvailable: boolean,
 ): Summary {
   const s: Summary = { vectorized: 0, missed: 0, partial: 0, critical: 0, warning: 0 };
   for (const r of remarks) {
-    const sev = severityOf(r, settings, vtuneAvailable);
+    const sev = severityOf(r, settings, profileAvailable);
     if (sev === undefined) continue;
     s[r.status] += 1;
     if (sev === 'critical') s.critical += 1;
     if (sev === 'warning') s.warning += 1;
+  }
+  return s;
+}
+
+export interface ProjectStats {
+  /** loop-vectorize entries (SLP is straight-line code, not loops). */
+  loops: number;
+  vectorizedLoops: number;
+  partialLoops: number;
+  /** Loops at or above the hotspot threshold; undefined without profile data. */
+  hotLoops?: number;
+  hotVectorized?: number;
+}
+
+/**
+ * Status-bar figures (docs/SPECIFICATION.md §6.4): the share of loops that
+ * vectorized, and of hot loops that vectorized ("resolved hotspots").
+ */
+export function projectStats(
+  records: Iterable<{ remarks: readonly RemarkEntry[]; profileAvailable: boolean }>,
+  hotspotThresholdPercent: number,
+): ProjectStats {
+  const s: ProjectStats = { loops: 0, vectorizedLoops: 0, partialLoops: 0 };
+  for (const rec of records) {
+    if (rec.profileAvailable && s.hotLoops === undefined) {
+      s.hotLoops = 0;
+      s.hotVectorized = 0;
+    }
+    for (const r of rec.remarks) {
+      if (r.pass !== 'loop-vectorize') continue;
+      s.loops += 1;
+      if (r.status === 'vectorized') s.vectorizedLoops += 1;
+      if (r.status === 'partial') s.partialLoops += 1;
+      if (rec.profileAvailable && r.profile && r.profile.cpu_time_percent >= hotspotThresholdPercent) {
+        s.hotLoops! += 1;
+        if (r.status === 'vectorized') s.hotVectorized! += 1;
+      }
+    }
   }
   return s;
 }

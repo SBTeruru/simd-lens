@@ -18,6 +18,7 @@
 #include "simd_lens/hash.hpp"
 #include "simd_lens/loop_scanner.hpp"
 #include "simd_lens/path_normalizer.hpp"
+#include "simd_lens/perf_parser.hpp"
 #include "simd_lens/profile_join.hpp"
 #include "simd_lens/schema.hpp"
 #include "simd_lens/vtune_parser.hpp"
@@ -39,6 +40,8 @@ Options:
   --workspace <dir>      Workspace root; output keys are relative to it.
   --build-dir <dir>      Directory searched recursively for *.opt.yaml.
   --vtune-csv <file>     VTune hotspots CSV (source-line grouping).
+  --perf-report <file>   `perf report --stdio --no-children --sort srcline
+                         -F overhead,sample,srcline` output. Not with --vtune-csv.
   --output <file>        Output JSON (default: <build-dir>/simd-lens.json).
   --include-external     Also emit files outside the workspace.
   --clean-yaml           Skip and delete stale *.opt.yaml files.
@@ -56,6 +59,7 @@ struct Options {
     std::string workspace;
     std::string build_dir;
     std::optional<std::string> vtune_csv;
+    std::optional<std::string> perf_report;
     std::optional<std::string> output;
     bool include_external = false;
     bool clean_yaml = false;
@@ -92,7 +96,7 @@ std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
         } else if (a == "--clean-yaml") {
             o.clean_yaml = true;
         } else if (a == "--workspace" || a == "--build-dir" || a == "--vtune-csv" ||
-                   a == "--output") {
+                   a == "--perf-report" || a == "--output") {
             auto v = value();
             if (!v) {
                 exit_code = kExitInputError;
@@ -101,12 +105,18 @@ std::optional<Options> parse_args(std::span<char*> args, int& exit_code) {
             if (a == "--workspace") o.workspace = std::move(*v);
             if (a == "--build-dir") o.build_dir = std::move(*v);
             if (a == "--vtune-csv") o.vtune_csv = std::move(*v);
+            if (a == "--perf-report") o.perf_report = std::move(*v);
             if (a == "--output") o.output = std::move(*v);
         } else {
             log("error: unknown option '{}'\n\n{}", a, kUsage);
             exit_code = kExitInputError;
             return std::nullopt;
         }
+    }
+    if (o.vtune_csv && o.perf_report) {
+        log("error: --vtune-csv and --perf-report cannot be used together");
+        exit_code = kExitInputError;
+        return std::nullopt;
     }
     if (o.workspace.empty() || o.build_dir.empty()) {
         log("error: --workspace and --build-dir are required\n\n{}", kUsage);
@@ -177,20 +187,27 @@ int run(const Options& opt) {
         log("error: workspace not found: {}", resolver.workspace());
         return kExitInputError;
     }
-    std::optional<VTuneTable> vtune;
-    if (opt.vtune_csv) {
-        const std::string csv_path = resolver.normalize_input(*opt.vtune_csv);
-        const auto csv = read_file(path::to_fs(csv_path));
-        if (!csv) {
-            log("error: cannot read VTune CSV: {}", csv_path);
+    std::optional<ProfileTable> profile;
+    if (opt.vtune_csv || opt.perf_report) {
+        const std::string input = resolver.normalize_input(opt.vtune_csv ? *opt.vtune_csv : *opt.perf_report);
+        const auto text = read_file(path::to_fs(input));
+        if (!text) {
+            log("error: cannot read profile: {}", input);
             return kExitInputError;
         }
-        auto parsed = parse_vtune_csv(*csv);
+        auto parsed = opt.vtune_csv ? parse_vtune_csv(*text) : parse_perf_report(*text);
         if (!parsed.table) {
-            log("error: {}: {}", csv_path, parsed.error);
+            log("error: {}: {}", input, parsed.error);
             return kExitInputError;
         }
-        vtune = std::move(parsed.table);
+        profile = std::move(parsed.table);
+        if (profile->rows.empty() && profile->unresolved_rows > 0) {
+            log("warning: none of the {} profile row(s) has a source line{}", profile->unresolved_rows,
+                profile->source == "perf"
+                    ? " (perf printed symbol+offset: build with -gline-tables-only and add "
+                      "--addr2line-style=addr2line to perf report)"
+                    : "");
+        }
     }
 
     // Collect records.
@@ -240,7 +257,7 @@ int run(const Options& opt) {
     Report report;
     report.generated_at = now_iso8601();
     report.workspace_root = resolver.workspace();
-    report.vtune_available = vtune.has_value();
+    if (profile) report.profile_source = profile->source;
     std::size_t entries = 0;
     for (auto& [key, list] : aggregate(remarks)) {
         FileEntry& fe = report.files[key];
@@ -258,15 +275,16 @@ int run(const Options& opt) {
         fe.remarks = std::move(list);
     }
 
-    std::string vtune_note;
-    if (vtune) {
-        const auto js = attach_vtune(
-            *vtune, report.files, key_to_abs,
+    std::string profile_note;
+    if (profile) {
+        const auto js = attach_profile(
+            *profile, report.files, key_to_abs,
             [&](std::string_view p) { return resolver.resolve(p, resolver.build_dir()); }, kWindowsHost);
-        vtune_note = std::format(", VTune: {} of {} row(s) matched", js.matched_rows, vtune->rows.size());
+        profile_note = std::format(", {}: {} of {} row(s) matched", profile->source, js.matched_rows,
+                                   profile->rows.size());
         if (js.ambiguous_rows > 0) {
-            log("warning: {} VTune row(s) skipped: their file name matches several source files",
-                js.ambiguous_rows);
+            log("warning: {} {} row(s) skipped: their file name matches several source files",
+                js.ambiguous_rows, profile->source);
         }
     }
 
@@ -285,7 +303,7 @@ int run(const Options& opt) {
     log("simd-lens: {} record file(s), {} remark(s) -> {} entr{} in {} file(s){}{}{} -> {}",
         yamls.size(), remarks.size(), entries, entries == 1 ? "y" : "ies", report.files.size(),
         dropped_external ? std::format(", {} external remark(s) skipped", dropped_external) : "",
-        stale.empty() ? "" : std::format(", {} stale record(s) deleted", stale.size()), vtune_note,
+        stale.empty() ? "" : std::format(", {} stale record(s) deleted", stale.size()), profile_note,
         path::from_fs(out));
     return kExitOk;
 }

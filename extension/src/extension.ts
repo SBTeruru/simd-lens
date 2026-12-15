@@ -2,10 +2,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Decorator } from './decorator';
-import { badge, SimdLensHoverProvider, vtuneLine } from './hover';
+import { badge, SimdLensHoverProvider } from './hover';
 import { ReportStore } from './model';
-import { primaryReason } from './messages';
+import { primaryReason, profileLine } from './messages';
 import { ProblemsReporter } from './problems';
+import { StatusIndicator } from './status';
 import { readSettings } from './settings';
 import { compareSeverity, severityOf, type Severity } from './severity';
 
@@ -14,20 +15,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const store = new ReportStore(log);
   const decorator = new Decorator(context.extensionUri, store);
   const problems = new ProblemsReporter(store);
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  status.command = 'simdLens.refresh';
-
-  const updateStatus = () => {
-    const editor = vscode.window.activeTextEditor;
-    const state = editor && readSettings(editor.document.uri).enabled ? store.docState(editor.document) : undefined;
-    if (state?.stale) {
-      status.text = '$(warning) SIMD Lens: stale';
-      status.tooltip = 'This file changed after the build. Rebuild to refresh the markers (click to reload simd-lens.json).';
-      status.show();
-    } else {
-      status.hide();
-    }
-  };
+  const status = new StatusIndicator(store);
+  const updateStatus = () => status.update();
 
   const refreshFor = (uri: vscode.Uri | undefined) => {
     for (const editor of vscode.window.visibleTextEditors) {
@@ -90,18 +79,18 @@ async function showHotspots(store: ReportStore): Promise<void> {
     const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === record.uri.fsPath);
     const state = open ? store.docState(open) : undefined;
     record.entry.remarks.forEach((r, i) => {
-      const severity = severityOf(r, settings, record.vtuneAvailable);
+      const severity = severityOf(r, settings, record.profileAvailable);
       if (severity === undefined || severity === 'good') return;
       const line = state ? state.lines[i] : r.line - 1;
       const relative = vscode.workspace.asRelativePath(record.uri);
       items.push({
         label: `${severity === 'critical' ? '$(error)' : '$(warning)'} ${path.basename(record.uri.fsPath)}:${line + 1}`,
-        description: `${badge(r)} · ${r.pass}${vtuneLine(r) ? ` · ${vtuneLine(r)}` : ''}`,
+        description: [badge(r), r.pass, profileLine(r, record.profileSource)].filter(Boolean).join(' · '),
         detail: `${relative} — ${primaryReason(r)}`,
         uri: record.uri,
         line,
         severity,
-        cpu: r.vtune?.cpu_time_percent ?? -1,
+        cpu: r.profile?.cpu_time_percent ?? -1,
       });
     });
   }

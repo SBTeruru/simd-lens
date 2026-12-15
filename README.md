@@ -31,8 +31,11 @@ To try the VTune view without a profile, configure with
 1. Compile with `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a `POST_BUILD` command).
-3. Optional: add VTune hotspots with
-   `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv`
-   and `--vtune-csv hotspots.csv`. Missed loops that take at least `simdLens.hotspotThresholdPercent`
-   of the CPU time are shown in red.
+3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least
+   `simdLens.hotspotThresholdPercent` of the CPU time. Use one of:
+   - VTune: `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv`,
+     then `--vtune-csv hotspots.csv`
+   - perf: `perf record -e cpu-clock -F 999 -o perf.data ./app`, then
+     `perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 --addr2line-style=addr2line > perf.txt`,
+     then `--perf-report perf.txt`
 4. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.

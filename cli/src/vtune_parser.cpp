@@ -77,7 +77,7 @@ int find_column(const std::vector<std::string>& header, std::initializer_list<st
 
 }  // namespace
 
-VTuneParseResult parse_vtune_csv(std::string_view text) {
+ProfileParseResult parse_vtune_csv(std::string_view text) {
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
 
     // Skip blank lines before the header, then detect the delimiter from it.
@@ -121,8 +121,8 @@ VTuneParseResult parse_vtune_csv(std::string_view text) {
                                   " (expected `vtune -report hotspots -group-by=source-line -format=csv`)"};
     }
 
-    VTuneTable table;
-    table.has_cpi = col_cpi >= 0;
+    ProfileTable table;
+    table.source = "vtune";
     std::vector<std::string> rec;
     const auto field = [&](int col) -> std::string_view {
         return col < static_cast<int>(rec.size()) ? std::string_view(rec[static_cast<std::size_t>(col)])
@@ -132,15 +132,19 @@ VTuneParseResult parse_vtune_csv(std::string_view text) {
         if (rec.size() == 1 && trim(rec[0]).empty()) continue;
         const auto cpu = to_double(field(col_cpu));
         if (!cpu) continue;
-        table.total_cpu_time += *cpu;
+        table.total_weight += *cpu;
         const auto line = to_int(field(col_line));
         const auto file = trim(field(col_file));
-        if (!line || file.empty() || file.starts_with('[')) continue;  // "[Unknown]" etc.
-        VTuneRow row;
+        if (!line || file.empty() || file.starts_with('[')) {  // "[Unknown]" etc.
+            ++table.unresolved_rows;
+            continue;
+        }
+        ProfileRow row;
         row.source_file = std::string(file);
         row.source_line = *line;
+        row.weight = *cpu;
         row.cpu_time_sec = *cpu;
-        if (table.has_cpi) row.cpi_rate = to_double(field(col_cpi));
+        if (col_cpi >= 0) row.cpi_rate = to_double(field(col_cpi));
         table.rows.push_back(std::move(row));
     }
     return {std::move(table), {}};

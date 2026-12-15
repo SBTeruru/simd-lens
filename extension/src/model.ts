@@ -2,7 +2,7 @@
 // entries, checks source hashes and keeps line numbers in step with edits.
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { parseReport, type FileEntry, type RemarkEntry, type SimdLensReport } from './schema';
+import { parseReport, type FileEntry, type ProfileSource, type RemarkEntry, type SimdLensReport } from './schema';
 import { lookupKey, resolveKey, toHostForm } from './paths';
 import { shiftLines, sourceHash } from './tracking';
 
@@ -12,7 +12,8 @@ export interface FileRecord {
   /** Absolute file URI the entry refers to. */
   uri: vscode.Uri;
   entry: FileEntry;
-  vtuneAvailable: boolean;
+  profileSource: ProfileSource | null;
+  profileAvailable: boolean;
 }
 
 /** Per-document view of a FileRecord: current (tracked) lines and staleness. */
@@ -161,7 +162,11 @@ export class ReportStore implements vscode.Disposable {
     try {
       bytes = await vscode.workspace.fs.readFile(loaded.jsonUri);
     } catch {
-      if (loaded.report) this.log.appendLine(`${loaded.jsonUri.fsPath}: removed`);
+      this.log.appendLine(
+        loaded.report
+          ? `${loaded.jsonUri.fsPath}: removed`
+          : `${loaded.jsonUri.fsPath}: not found (run simd-lens-cli, or set simdLens.jsonPath)`,
+      );
       loaded.report = undefined;
       return;
     }
@@ -185,7 +190,12 @@ export class ReportStore implements vscode.Disposable {
         const abs = resolveKey(key, report.workspace_root, WINDOWS);
         const k = lookupKey(abs, WINDOWS);
         if (!files.has(k)) {
-          files.set(k, { uri: vscode.Uri.file(abs), entry, vtuneAvailable: report.vtune_available });
+          files.set(k, {
+            uri: vscode.Uri.file(abs),
+            entry,
+            profileSource: report.profile_source,
+            profileAvailable: report.profile_source !== null,
+          });
         }
       }
     }
