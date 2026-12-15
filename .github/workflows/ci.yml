@@ -40,16 +40,26 @@ jobs:
           sudo apt-get install -y ninja-build clang-18
           echo "CXX_COMPILER=clang++-18" >> "$GITHUB_ENV"
 
-      - name: Install Ninja (Windows)
+      # The MSVC STL of the runner's Visual Studio needs a recent Clang: use the
+      # one Visual Studio ships, which matches it, rather than the older LLVM
+      # on PATH. Install LLVM only when Visual Studio has none.
+      - name: Install Ninja and pick Clang (Windows)
         if: runner.os == 'Windows'
         run: |
           choco install ninja -y --no-progress
-          echo "CXX_COMPILER=clang++" >> "$env:GITHUB_ENV"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $clang = Join-Path $vs 'VC\Tools\Llvm\x64\bin\clang++.exe'
+          if (-not (Test-Path $clang)) {
+            choco install llvm -y --no-progress
+            $clang = 'C:\Program Files\LLVM\bin\clang++.exe'
+          }
+          & $clang --version
+          echo "CXX_COMPILER=$($clang -replace '\\', '/')" >> "$env:GITHUB_ENV"
 
       # Builds the CLI, the unit tests and samples/vector_bench.cpp, whose
       # POST_BUILD step runs simd-lens-cli on the sample's optimization record.
       - name: Configure
-        run: cmake --preset clang -DCMAKE_CXX_COMPILER=${{ env.CXX_COMPILER }}
+        run: cmake --preset clang "-DCMAKE_CXX_COMPILER=${{ env.CXX_COMPILER }}"
       - name: Build
         run: cmake --build --preset clang
       - name: Unit tests
