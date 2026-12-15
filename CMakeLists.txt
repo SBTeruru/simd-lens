@@ -69,6 +69,9 @@ if(SIMD_LENS_BUILD_SAMPLES)
   add_executable(vector_bench samples/vector_bench.cpp)
   target_compile_options(vector_bench PRIVATE
     -O3 -march=native -gline-tables-only -fsave-optimization-record=yaml)
+  # Keep line tables at link time too: on Windows this makes lld-link write
+  # vector_bench.pdb, which VTune needs to map samples to source lines.
+  target_link_options(vector_bench PRIVATE -g)
   add_dependencies(vector_bench simd-lens-cli)
   add_custom_command(TARGET vector_bench POST_BUILD
     COMMAND simd-lens-cli

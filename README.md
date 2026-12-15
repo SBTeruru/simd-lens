@@ -33,8 +33,9 @@ To try the VTune view without a profile, configure with
    (or add it as a `POST_BUILD` command).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least
    `simdLens.hotspotThresholdPercent` of the CPU time. Use one of:
-   - VTune: `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv`,
-     then `--vtune-csv hotspots.csv`
+   - VTune: `vtune -collect hotspots -r <result> -- <app>`, then
+     `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma -report-output hotspots.csv`,
+     then `--vtune-csv hotspots.csv`. On Windows, also link with `-g` so that a PDB is written.
    - perf: `perf record -e cpu-clock -F 999 -o perf.data ./app`, then
      `perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 --addr2line-style=addr2line > perf.txt`,
      then `--perf-report perf.txt`

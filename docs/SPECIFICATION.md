@@ -140,8 +140,12 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
 #### 4.2.1 VTune ホットスポット CSV
 * **生成コマンド**:
   ```bash
-  vtune -report hotspots -r <result_dir> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv
+  vtune -collect hotspots -r <result_dir> -- <app>
+  vtune -report hotspots -r <result_dir> -group-by=source-line -format=csv -csv-delimiter=comma -report-output hotspots.csv
   ```
+  * Windows では実行ファイルに **PDB** が必要（無いと `Source Line` に割り当てられない）。Clang（MSVC ターゲット）ではコンパイルの `-gline-tables-only` に加えて **リンク時にも `-g`** を渡す（`samples/` は `target_link_options(... -g)` で対応）。
+  * 既定のユーザーモードサンプリング（`sampling-mode=sw`）は間隔 10ms 固定。`-knob sampling-interval` はハードウェアサンプリング（`sampling-mode=hw`、サンプリングドライバーと管理者権限が必要）専用で、`sw` で指定するとエラーになる。
+  * パスは Windows 形式（`C:\...`）で渡す。Git Bash の相対パス（`build/app.exe`）は実行に失敗した。
 * **抽出フィールド**（列はヘッダー名で特定し、順序には依存しない）:
   * `Source File`
   * `Source Line`（`[Unknown]` 等の数値でない行は結合対象外）
@@ -154,7 +158,7 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
   * それ以外（`solver.cpp`、`src/solver.cpp`）は、出力対象ファイルの絶対パスの **末尾一致**（`/` 区切り単位）で対応付ける。複数のファイルに一致する場合は誤結合を避けるためその行を捨て、件数を警告する。
   * 出力対象（リマークを持つファイル）に一致しない行は無視する。
 * 必須列が無い CSV は入力エラー（終了コード `1`）とする。
-* **未検証事項**: 列名・単位は実機の CSV で未確認（開発環境に VTune が無いため）。動作確認用に、実測値ではない合成データ `samples/hotspots.synthetic.csv` を同梱する。
+* **検証状況**: VTune 2025.8（Windows 11、ユーザーモードサンプリング）の実出力で確認済み。ヘッダーは `Source File,Source Line,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPU Time:Overhead Time`、`Source File` はファイル名のみ（例: `vector_bench.cpp`）、`CPU Time` は秒の数値、BOM なし・カンマ区切り・CRLF。`CPI Rate` 列はユーザーモードサンプリングでは出力されない（ハードウェアサンプリングでの列名は未確認）。UI 確認用に、実測値ではない合成データ `samples/hotspots.synthetic.csv` も同梱する。
 * 重みは `CPU Time`（秒）。`cpu_time_sec` と `cpi_rate` が得られる。
 
 #### 4.2.2 Linux `perf report`
@@ -298,6 +302,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
    * 出力値は `cpu_time_sec` を小数4桁、`cpu_time_percent` を2桁、`cpi_rate` を3桁に丸める。
 4. `slp-vectorizer` のエントリは行の完全一致で結合する。
 5. 簡易走査のため、マクロで生成されるループや `#if` で分岐したブロックの対応は保証しない（その場合 `end_line` は `null` または不正確になりうる）。
+6. **制限（self time のみ）**: プロファイラの行単位集計はその行自身の時間（self time）であり、ループ本体から呼ばれた **インライン展開されない関数** の時間は、呼び出し先の行に計上されループ範囲には入らない。実測例: `samples/vector_bench.cpp` の `accumulate<Opaque>` は時間の大半を `[[gnu::noinline]] operator+=`（46 行目）で使うため、`accumulate` のループ（52–54 行目）には CPU 時間が付かなかった。呼び出し先を含めた時間（total time）での結合はコールスタック付きの収集が必要で、将来の課題とする。
 
 ### 5.5 ソースハッシュと行ずれ対策
 * CLI は各ソースファイルのバイト列（先頭の UTF-8 BOM を除く）の **FNV-1a 32bit** ハッシュを `hash` に格納する（`fnv1a32:<小文字8桁hex>`）。
