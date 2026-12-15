@@ -19,6 +19,11 @@ public:
     // brackets do not match.
     std::optional<int> loop_end_line(int line) const;
 
+    // Header line of the innermost for / while / do loop that starts above
+    // `line` and whose range contains it, or nullopt. LLVM reports some loops
+    // (e.g. "while (true) {") at the first statement of the body (§5.4).
+    std::optional<int> enclosing_loop_line(int line) const;
+
 private:
     struct Token {
         std::string text;
@@ -29,8 +34,10 @@ private:
     long statement_end(long i, int depth) const;
     long match(long open) const;
     long find_loop_keyword(int line) const;
+    bool is_loop_keyword(std::size_t k) const;
 
     std::vector<Token> tokens_;
+    std::vector<bool> do_while_tail_;  // per token: the "while" closing a do loop
 };
 
 }  // namespace simd_lens

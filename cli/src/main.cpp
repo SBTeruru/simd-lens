@@ -3,9 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <map>
 #include <format>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -268,6 +269,36 @@ int run(const Options& opt) {
         }
     }
 
+    // Sources, read once: hash, loop ranges and loop relocation use them.
+    struct Source {
+        std::optional<std::string> text;
+        std::unique_ptr<LoopScanner> scanner;  // built on first use
+    };
+    std::map<std::string, Source> sources;
+    const auto source_of = [&](const std::string& key) -> Source& {
+        auto [it, inserted] = sources.try_emplace(key);
+        if (inserted) it->second.text = read_file(path::to_fs(key_to_abs.at(key)));
+        return it->second;
+    };
+    const auto scanner_of = [&](const std::string& key) -> const LoopScanner* {
+        Source& src = source_of(key);
+        if (!src.text) return nullptr;
+        if (!src.scanner) src.scanner = std::make_unique<LoopScanner>(*src.text);
+        return src.scanner.get();
+    };
+
+    // §5.4: LLVM reports some loops ("while (true) {") at the first statement
+    // of the body. Move them to the header of the innermost enclosing loop.
+    for (RawRemark& r : remarks) {
+        if (r.pass != "loop-vectorize") continue;
+        const LoopScanner* scanner = scanner_of(r.file);
+        if (!scanner || scanner->loop_end_line(r.line)) continue;
+        if (const auto head = scanner->enclosing_loop_line(r.line)) {
+            r.line = *head;
+            r.column = 0;
+        }
+    }
+
     Report report;
     report.generated_at = now_iso8601();
     report.workspace_root = resolver.workspace();
@@ -275,14 +306,10 @@ int run(const Options& opt) {
     std::size_t entries = 0;
     for (auto& [key, list] : aggregate(remarks)) {
         FileEntry& fe = report.files[key];
-        if (const auto src = read_file(path::to_fs(key_to_abs.at(key)))) {
-            fe.hash = source_hash(*src);
-            const auto is_loop = [](const Remark& r) { return r.pass == "loop-vectorize"; };
-            if (std::ranges::any_of(list, is_loop)) {
-                const LoopScanner scanner(*src);
-                for (Remark& r : list) {
-                    if (is_loop(r)) r.end_line = scanner.loop_end_line(r.line);
-                }
+        if (const Source& src = source_of(key); src.text) {
+            fe.hash = source_hash(*src.text);
+            for (Remark& r : list) {
+                if (r.pass == "loop-vectorize") r.end_line = scanner_of(key)->loop_end_line(r.line);
             }
         }
         entries += list.size();

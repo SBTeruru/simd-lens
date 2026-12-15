@@ -225,13 +225,27 @@ LOOP END
 
 LOOP BEGIN at C:\code\x (y)\v.cpp (35, 0)
 LOOP END
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (40, 0)
+<Multiversioned v1>
+    remark #15300: LOOP WAS VECTORIZED
+LOOP END
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (40, 0)
+<Multiversioned v2>
+    remark #15615: Loop was not vectorized: not vectorizable due to data dependence, fall-back loop for multiversioning
+LOOP END
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (0, 0)
+    remark #15300: LOOP WAS VECTORIZED
+LOOP END
 =================================================================
 )";
 
 TEST(optrpt_parsing) {
     const auto r = parse_optrpt(kOptrpt);
-    CHECK_EQ(r.size(), std::size_t{4});
-    if (r.size() != 4) return;
+    CHECK_EQ(r.size(), std::size_t{5});
+    if (r.size() != 5) return;
 
     CHECK(r[0].kind == RemarkKind::Passed);
     CHECK_EQ(r[0].pass, std::string("loop-vectorize"));
@@ -252,12 +266,18 @@ TEST(optrpt_parsing) {
     CHECK_EQ(r[3].message,
              std::string("vector dependence: assumed FLOW dependence between line 19 and h.hpp:5"));
 
+    // Multiversioning: only v1's verdict counts; the line-0 loop is dropped.
+    CHECK(r[4].kind == RemarkKind::Passed);
+    CHECK_EQ(r[4].line, 40);
+    CHECK_EQ(r[4].message, std::string("vectorized loop"));
+
     // Through the aggregator: details attach to the missed loop.
     auto remarks = r;
     const auto files = aggregate(remarks);
     const auto& list = files.begin()->second;
-    CHECK_EQ(list.size(), std::size_t{2});
-    if (list.size() != 2) return;
+    CHECK_EQ(list.size(), std::size_t{3});
+    if (list.size() != 3) return;
+    CHECK(list[2].status == Status::Vectorized);
     CHECK(list[1].status == Status::Missed);
     CHECK_EQ(list[1].messages.size(), std::size_t{3});
     CHECK(list[0].status == Status::Vectorized);
@@ -424,7 +444,10 @@ void f(int* a, int n) {                         // 2
       )" } )x") {}                              // 18 raw string ignored
 #define LOOP for (;;) {
     for (int i = 0; i < 1'000; ++i) a[i] = 0;   // 20 digit separator
-    for (int i = 0; i < n; ++i                  // 21 unbalanced
+    if (n) { --n; }                             // 21
+    while (n > 0) { --n; }                      // 22 "} while" that is not a do-while
+    do --n; while (n > 0);                      // 23 do-while without braces
+    for (int i = 0; i < n; ++i                  // 24 unbalanced
 }
 )SRC";
 
@@ -439,8 +462,20 @@ TEST(loop_scanner_ranges) {
     CHECK_EQ(s.loop_end_line(17).value_or(-1), 18);
     CHECK(!s.loop_end_line(19).has_value());  // inside #define
     CHECK_EQ(s.loop_end_line(20).value_or(-1), 20);
-    CHECK(!s.loop_end_line(21).has_value());
+    CHECK_EQ(s.loop_end_line(22).value_or(-1), 22);
+    CHECK_EQ(s.loop_end_line(23).value_or(-1), 23);
+    CHECK(!s.loop_end_line(24).has_value());
     CHECK(!s.loop_end_line(2).has_value());  // no loop keyword
+
+    // Lines inside a loop body map to the innermost enclosing loop.
+    CHECK_EQ(s.enclosing_loop_line(4).value_or(-1), 3);
+    CHECK_EQ(s.enclosing_loop_line(6).value_or(-1), 3);
+    CHECK_EQ(s.enclosing_loop_line(8).value_or(-1), 7);
+    CHECK_EQ(s.enclosing_loop_line(11).value_or(-1), 9);
+    CHECK_EQ(s.enclosing_loop_line(15).value_or(-1), 14);
+    CHECK_EQ(s.enclosing_loop_line(16).value_or(-1), 14);  // "} while" of the do loop
+    CHECK(!s.enclosing_loop_line(2).has_value());
+    CHECK(!s.enclosing_loop_line(3).has_value());  // a header is not inside itself
 }
 
 TEST(vtune_csv_parsing) {

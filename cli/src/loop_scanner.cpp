@@ -125,6 +125,16 @@ LoopScanner::LoopScanner(std::string_view s) {
         tokens_.push_back({std::string(1, c), line});
         ++i;
     }
+
+    // Mark the "while" of each do-while, so that it is not taken for a loop
+    // header. "} while" alone is not enough: "if (c) { ... } while (d) {}".
+    do_while_tail_.assign(tokens_.size(), false);
+    for (std::size_t k = 0; k < tokens_.size(); ++k) {
+        if (tokens_[k].text != "do") continue;
+        const long body_end = statement_end(static_cast<long>(k) + 1, 0);
+        const auto tail = static_cast<std::size_t>(body_end + 1);
+        if (body_end >= 0 && tail < tokens_.size() && tokens_[tail].text == "while") do_while_tail_[tail] = true;
+    }
 }
 
 long LoopScanner::match(long open) const {
@@ -184,17 +194,33 @@ long LoopScanner::statement_end(long i, int depth) const {
     return -1;
 }
 
+bool LoopScanner::is_loop_keyword(std::size_t k) const {
+    const std::string& t = tokens_[k].text;
+    if (t != "for" && t != "while" && t != "do") return false;
+    return !do_while_tail_[k];
+}
+
 long LoopScanner::find_loop_keyword(int line) const {
     const auto it = std::lower_bound(tokens_.begin(), tokens_.end(), line,
                                      [](const Token& t, int l) { return t.line < l; });
     for (auto k = it; k != tokens_.end() && k->line == line; ++k) {
-        if (k->text == "for" || k->text == "while" || k->text == "do") {
-            // "} while (...)" closing a do-while is not a loop header.
-            if (k->text == "while" && k != tokens_.begin() && std::prev(k)->text == "}") continue;
-            return static_cast<long>(k - tokens_.begin());
-        }
+        const auto idx = static_cast<std::size_t>(k - tokens_.begin());
+        if (is_loop_keyword(idx)) return static_cast<long>(idx);
     }
     return -1;
+}
+
+std::optional<int> LoopScanner::enclosing_loop_line(int line) const {
+    const auto it = std::lower_bound(tokens_.begin(), tokens_.end(), line,
+                                     [](const Token& t, int l) { return t.line < l; });
+    // Scanning upwards, the first loop that still contains `line` is the
+    // innermost one: loops nested inside it start later.
+    for (auto k = static_cast<std::size_t>(it - tokens_.begin()); k-- > 0;) {
+        if (!is_loop_keyword(k)) continue;
+        const long end = statement_end(static_cast<long>(k), 0);
+        if (end >= 0 && tokens_[static_cast<std::size_t>(end)].line >= line) return tokens_[k].line;
+    }
+    return std::nullopt;
 }
 
 std::optional<int> LoopScanner::loop_end_line(int line) const {

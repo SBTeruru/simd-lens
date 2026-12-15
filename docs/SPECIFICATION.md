@@ -155,8 +155,9 @@ icx/icpx は `-O3` でループ最適化・ベクトル化に Intel 独自の実
   * `Begin optimization report for:` の後ろが関数名（デマングル済み。§5.3 の同一関数判定に使う）。
   * `LOOP BEGIN at <file> (<line>, <column>)` 〜 `LOOP END` が1ループ。ネスト（インライン展開されたループを含む）に対応する。パスに括弧が含まれうる（`Program Files (x86)`）ため、位置は最後の ` (` から読む。
   * `<Remainder loop ...>` / `<Peeled loop ...>` の注記を持つループ（剰余・ピール部分）は読み飛ばす。本体ループの判定だけを使う。
+  * 位置が `(0, 0)`（行情報なし）のループも読み飛ばす。
   * `LOOP WAS VECTORIZED`（#15300 等）→ `!Passed` 相当。`#15305 ... vector length N` → `vector_width`。メッセージは `vectorized loop (vector length: N)`（拡張側の成功メッセージ判定 `^vectorized ` に合わせる）。
-  * `loop was not vectorized: <理由>`（大文字小文字は区別しない）→ `!Missed` 相当。ただし `#15541 outer loop is not an auto-vectorization candidate` は外側ループの判定であり、内側ループが個別に判定されるので捨てる。
+  * `loop was not vectorized: <理由>`（大文字小文字は区別しない）→ `!Missed` 相当。ただし `#15541 outer loop is not an auto-vectorization candidate` は外側ループの判定であり、内側ループが個別に判定されるので捨てる。`#15615 ... fall-back loop for multiversioning`（`<Multiversioned v2>`）も、実行時チェックが失敗したときだけ走る代替版の判定なので捨てる（本体の `<Multiversioned v1>` の判定を使う。Clang も実行時チェック付きのベクトル化は単に vectorized と報告する）。`<Distributed chunk>` / `<Predicate Optimized>` 等の分割されたループはそれぞれを1インスタンスとして数える。
   * missed ループ内の他の `#15xxx` リマーク（依存関係など）と `Advice:` リマークは `!Analysis` 相当として同じ行に紐付ける。`--- begin ... summary ---` 〜 `--- end ... ---` のコスト・メモリ参照の要約と、`#25xxx` のループ変換（アンロール等）は捨てる。
   * リマーク中の `[ <file> (<line>, <col>) ]` は、ループと同じファイルなら `line 19`、別ファイルなら `h.hpp:5` に短縮する。
   * ベクトル化の判定がないループ（判定リマークを持たないもの）は出力しない。
@@ -323,9 +324,10 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 ### 5.4 ループ行範囲の特定とプロファイル結合
 `loop-vectorize` の `DebugLoc` はループ先頭（`for` / `while` / `do` の行）を指すのに対し、プロファイラの CPU 時間はループ本体の各行に計上されるため、行の完全一致では結合できない。CLI は以下を行う。
 1. 対象ソースを簡易字句走査し、コメント（`//`, `/* */`）・文字列/文字リテラル（raw string を含む）・プリプロセッサ行をスキップする。
-2. **`DebugLoc` の行にある**最初のループキーワード（`for` / `while` / `do`）を起点に（別の行のループと取り違えないよう、後続行は探さない。`do-while` を閉じる `} while` はループ先頭とみなさない）、
+2. **`DebugLoc` の行にある**最初のループキーワード（`for` / `while` / `do`）を起点に（別の行のループと取り違えないよう、後続行は探さない。`do-while` を閉じる `while` はループ先頭とみなさない。判定は「`do` で始まる文の直後の `while`」で行い、`if (c) { ... }` の直後に書かれた `while` ループを誤って除外しない）、
    * `for` / `while`: 条件部の `( ... )` の対応を取り、続く本体が `{` なら対応する `}` の行、単文ならその文を終える `;` の行を `end_line` とする（ネストしたループ・`if` 等の単文も再帰的に辿る）。
    * `do`: 本体の終端後に続く `while ( ... ) ;` の行を `end_line` とする。
+   * **行の付け替え**: LLVM は `while (true) {` のような一部のループを、ループ本体の最初の文の行で報告する（TeruruLibrary で 533 ループ中 10 件）。`DebugLoc` の行にループキーワードが無い `loop-vectorize` のリマーク（`!Analysis` を含む）は、その行を含む **最も内側のループ** の先頭行に付け替えてから集約する（`column` は `0`）。上方向に走査して最初に見つかった、範囲がその行を含むループが最も内側のループである。末尾再帰がループになった場合など、字句上のループが無いものは付け替えず `end_line: null` のまま。
 3. ループ範囲 `[line, end_line]` 内のプロファイルの重み（VTune は CPU 秒、perf はサンプル数）を合算し、`cpu_time_percent` を算出する。範囲を特定できない場合は `line` 単独で結合する。範囲内にプロファイルの行が1つも無ければ `profile` は `null`。
    * `cpu_time_sec`（VTune）と `samples`（perf）は範囲内の合計。
    * `cpi_rate` は範囲内の各行の CPI を重みで加重平均した値とする（サイクル数・命令数が CSV に無いため）。

@@ -148,10 +148,11 @@ std::vector<RawRemark> parse_optrpt(std::string_view text) {
         }
         if (line.starts_with(kLoopBegin)) {
             Frame f;
-            if (const auto loc = parse_location(line.substr(kLoopBegin.size()))) {
+            const auto loc = parse_location(line.substr(kLoopBegin.size()));
+            if (loc && loc->line > 0) {
                 f.loc = *loc;
             } else {
-                f.skip = true;
+                f.skip = true;  // no usable location: "(0, 0)"
             }
             stack.push_back(std::move(f));
             continue;
@@ -192,6 +193,9 @@ std::vector<RawRemark> parse_optrpt(std::string_view text) {
         } else if (istarts_with(body, "loop was not vectorized")) {
             if (body.find("outer loop is not an auto-vectorization candidate") != std::string_view::npos) {
                 continue;  // the inner loops carry their own verdicts
+            }
+            if (body.find("fall-back loop for multiversioning") != std::string_view::npos) {
+                continue;  // <Multiversioned v2>: runs only when the runtime check fails
             }
             if (!f.verdict) {
                 f.verdict = RemarkKind::Missed;
