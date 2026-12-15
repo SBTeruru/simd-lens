@@ -1,12 +1,23 @@
-// Problems panel integration (docs/SPECIFICATION.md §6.2): one diagnostic per
-// visible missed / partial entry, anchored on the loop keyword.
+// Problems panel integration (docs/SPECIFICATION.md §6.2.1): one diagnostic per
+// missed / partial entry in scope (simdLens.problemsScope), anchored on the
+// loop keyword.
 import * as vscode from 'vscode';
 import { hoverAnchor } from './anchor';
 import { diagnosticMessage } from './messages';
 import type { FileRecord, ReportStore } from './model';
 import { readSettings } from './settings';
-import { severityOf } from './severity';
+import { inProblems, severityOf } from './severity';
 
+/** Files open in an editor tab, by fsPath. */
+function openTabPaths(): Set<string> {
+  const paths = new Set<string>();
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputText) paths.add(tab.input.uri.fsPath);
+    }
+  }
+  return paths;
+}
 
 export class ProblemsReporter implements vscode.Disposable {
   private readonly collection = vscode.languages.createDiagnosticCollection('simd-lens');
@@ -14,11 +25,20 @@ export class ProblemsReporter implements vscode.Disposable {
   private timer: NodeJS.Timeout | undefined;
   private pendingAll = false;
   private readonly pendingUris = new Map<string, vscode.Uri>();
+  private readonly tabListener: vscode.Disposable;
 
-  constructor(private readonly store: ReportStore) {}
+  constructor(private readonly store: ReportStore) {
+    // Opening or closing a tab changes which entries are in scope.
+    this.tabListener = vscode.window.tabGroups.onDidChangeTabs((e) => {
+      for (const tab of [...e.opened, ...e.closed]) {
+        if (tab.input instanceof vscode.TabInputText) this.schedule(tab.input.uri);
+      }
+    });
+  }
 
   dispose(): void {
     clearTimeout(this.timer);
+    this.tabListener.dispose();
     this.collection.dispose();
   }
 
@@ -63,9 +83,10 @@ export class ProblemsReporter implements vscode.Disposable {
   private async diagnosticsFor(record: FileRecord): Promise<vscode.Diagnostic[]> {
     const settings = readSettings(record.uri);
     if (!settings.enabled || settings.problemsSeverity === 'off') return [];
+    const fileOpen = openTabPaths().has(record.uri.fsPath);
     const visible = record.entry.remarks
       .map((r, i) => ({ r, i, severity: severityOf(r, settings, record.profileAvailable) }))
-      .filter((x) => x.severity === 'warning' || x.severity === 'critical');
+      .filter((x) => inProblems(x.severity, settings.problemsScope, fileOpen));
     if (visible.length === 0) return [];
 
     // Current lines: tracked through edits for open documents, else as built.

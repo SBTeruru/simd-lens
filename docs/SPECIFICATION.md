@@ -50,6 +50,7 @@
 simd-lens/
 ├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
 ├── CMakePresets.json           # Clang / icx 向けプリセット
+├── cmake/simd-lens-records.cmake # 利用側プロジェクトにレコード出力を足すモジュール（§5.6）
 ├── cli/                        # C++23 解析エンジン
 │   ├── include/simd_lens/
 │   │   ├── schema.hpp          # 出力JSONデータ構造・JSONシリアライザ
@@ -343,9 +344,18 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * エディタで編集中は `onDidChangeTextDocument` で変更範囲の前後の行数差分を各エントリの行番号に反映し、デコレーション位置を追従させる。追従は再読み込み（JSON 更新）時にリセットされる。
 
 ### 5.6 古い `.opt.yaml` / `.optrpt` の掃除 (`--clean-yaml`)
-ソースの削除・リネームや、ビルドオプションの変更でレコード出力をやめた翻訳単位の `.opt.yaml` はビルドディレクトリに残り続け、古い結果を表示してしまう。`--clean-yaml` 指定時、CLI は以下に該当する `.opt.yaml` と `.optrpt`（§4.1.1）を **古いレコード** とみなして読み取り対象から除外し、処理完了後に削除する。
-* 対応するオブジェクトファイル（`foo.cpp.opt.yaml` / `foo.cpp.optrpt` に対する `foo.cpp.o` / `foo.cpp.obj`）が存在しない。
-* 対応するオブジェクトファイルの更新時刻が `.opt.yaml` より **1秒を超えて** 新しい（＝レコードを出力せずに再コンパイルされた）。通常のコンパイルでは `.opt.yaml` はオブジェクトと同時かわずかに後に確定するため、許容幅を設けて誤判定を防ぐ。
+ソースの削除・リネームや、ビルドオプションの変更でレコード出力をやめた翻訳単位の `.opt.yaml` はビルドディレクトリに残り続け、古い結果を表示してしまう。`--clean-yaml` 指定時、CLI は各 `.opt.yaml` / `.optrpt`（§4.1.1）を、同じディレクトリにある対応オブジェクトと比べて判定する。
+* **対応オブジェクト**: `foo.cpp.opt.yaml` / `foo.cpp.optrpt` に対する `foo.cpp.o` / `foo.cpp.obj`、またはレコード名からサフィックスを除いた名前そのもの（`foo.cpp.obj.optrpt` → `foo.cpp.obj`。`cmake/simd-lens-records.cmake` の命名）。
+* **古い（stale）**: 対応オブジェクトの更新時刻がレコードより **1秒を超えて** 新しい（＝レコードを出力せずに再コンパイルされた）。読み取り対象から除外し、処理完了後に削除する。通常のコンパイルではレコードはオブジェクトと同時かわずかに後に確定するため、許容幅を設けて誤判定を防ぐ。
+* **不明**: 対応オブジェクトが無い。**削除せずに読み込み**、件数を警告する。
+  * 以前は「オブジェクトが無い＝古い」として削除していたが、Windows の icx（MSVC 互換ドライバ）はレコードをカレントディレクトリに `<ソース名>.optrpt` として書くため、`CMAKE_CXX_FLAGS` に足しただけの実プロジェクト（TeruruLibrary）ではすべてのレコードが毎回削除されてしまった。オブジェクトとの対応が取れないレコードは、古いかどうか判断できない。
+* **`cmake/simd-lens-records.cmake`**: 利用側プロジェクトを編集せずに `-DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake` で読み込めるモジュール。コンパイル規則（`CMAKE_<LANG>_COMPILE_OBJECT`）に追記して、レコードをオブジェクトの隣に出力させる。
+  * Clang（GNU 形式）: `-fsave-optimization-record=yaml`（Clang はもともとオブジェクト名に合わせて出力する）。
+  * icx / clang-cl（MSVC 形式）: `/clang:-foptimization-record-file=<OBJECT>.opt.yaml`。icx は加えて `/Qopt-report:3 /Qopt-report-file:<OBJECT>.optrpt`。
+  * icpx（GNU 形式）: 同様の `-foptimization-record-file` / `-qopt-report=3 -qopt-report-file`（Linux では未検証）。
+  * `CMAKE_PROJECT_INCLUDE` は FetchContent 等の入れ子の `project()` でも読まれるため、規則に既に追記済みなら何もしない。
+  * 最適化レベル・`-march`・`-gline-tables-only` はプロジェクト側の指定に任せる。
+  * 検証: TeruruLibrary を icx でビルドし、65 個の `.optrpt` がすべて `<オブジェクト>.optrpt` として出力され、`--clean-yaml` で「不明」0件・出力は従来と同一（957 エントリ）。オブジェクトだけを新しくすると、その翻訳単位のレコード2つだけが削除された。
 
 最新のレコードは削除しない（インクリメンタルビルドでは再コンパイルされない翻訳単位のレコードが再生成されないため）。
 
@@ -359,6 +369,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * `simdLens.hideColdWarnings`: `true` の場合、プロファイルが存在する状態（`profile_source` が `null` でない）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
 * `simdLens.showSlpMissed`: `slp-vectorizer` の `missed` を表示する（デフォルト: `false`）
 * `simdLens.problemsSeverity`: Problems パネルへの報告方法（§6.2.1）。`"information"`（デフォルト）/ `"warning"` / `"off"`
+* `simdLens.problemsScope`: Problems パネルに出すエントリの範囲（§6.2.1）。`"hotAndOpenFiles"`（デフォルト）/ `"all"` / `"hot"`
 * `simdLens.enabled`: マーキング表示のON/OFFトグル（デフォルト: `true`）
 
 ### 6.2 コマンド (`contributes.commands`)
@@ -368,6 +379,12 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 
 ### 6.2.1 問題（Problems）パネル
 表示中の `critical` / `warning` エントリを診断として常時出力する（`source: simd-lens`、`code`: pass 名）。
+* **範囲**は `simdLens.problemsScope` で決める。
+  * `"hotAndOpenFiles"`（デフォルト）: `critical`（ホットなループ）は全ファイル、`warning` は **エディタのタブで開いているファイルのみ**。プロファイルが無ければ `critical` は無いので、開いているファイルだけになる。
+  * `"all"`: 全ファイルの `critical` / `warning`（以前の動作）。
+  * `"hot"`: `critical` のみ。
+  * デフォルトをこうする理由: 実プロジェクト（TeruruLibrary のベンチマーク）では未ベクトル化ループが 491 件あり、プロファイルが無いと全件が Problems パネルに並んで役に立たなかった。ライブラリにはベクトル化できない（する必要のない）ループが多く、プロジェクト全体で見るべきなのはホットなものだけである。
+  * タブの開閉（`window.tabGroups.onDidChangeTabs`）でそのファイルの診断を更新する。
 * **重要度**は `simdLens.problemsSeverity` で決める。
   * `"information"`（デフォルト）: すべて `Information`。
   * `"warning"`: `critical` のみ `Warning`、それ以外は `Information`。

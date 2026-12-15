@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { parseReport, type RemarkEntry } from '../schema';
-import { projectStats, severityOf, summarize, worst, type SeveritySettings } from '../severity';
+import { inProblems, projectStats, severityOf, summarize, worst, type SeveritySettings } from '../severity';
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
@@ -116,6 +116,19 @@ function remark(over: Partial<RemarkEntry>): RemarkEntry {
 }
 
 const vt = (pct: number) => ({ cpu_time_sec: 1, cpu_time_percent: pct, samples: null, cpi_rate: null });
+
+test('inProblems limits the Problems panel by scope', () => {
+  // Default: hot loops everywhere, everything else only in open files.
+  assert.equal(inProblems('critical', 'hotAndOpenFiles', false), true);
+  assert.equal(inProblems('warning', 'hotAndOpenFiles', false), false);
+  assert.equal(inProblems('warning', 'hotAndOpenFiles', true), true);
+  assert.equal(inProblems('warning', 'all', false), true);
+  assert.equal(inProblems('warning', 'hot', true), false);
+  assert.equal(inProblems('critical', 'hot', false), true);
+  // Vectorized and hidden entries never go to the panel.
+  assert.equal(inProblems('good', 'all', true), false);
+  assert.equal(inProblems(undefined, 'all', true), false);
+});
 
 test('severity follows the spec table', () => {
   assert.equal(severityOf(remark({ status: 'vectorized', profile: vt(90) }), defaults, true), 'good');

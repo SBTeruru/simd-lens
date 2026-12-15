@@ -137,8 +137,6 @@ std::optional<std::string> read_file(const fs::path& p) {
     return std::move(ss).str();
 }
 
-// §5.6: stale when no sibling object exists, or the object is more than
-// one second newer than the record.
 // Record suffixes: LLVM's YAML record and the icx/icpx text report (§4.1.1).
 constexpr std::string_view kYamlSuffix = ".opt.yaml";
 constexpr std::string_view kOptrptSuffix = ".optrpt";
@@ -150,19 +148,27 @@ std::optional<std::string_view> record_suffix(const std::string& name) {
     return std::nullopt;
 }
 
-bool is_stale_record(const fs::path& yaml) {
-    const std::string name = path::from_fs(yaml.filename());
+enum class RecordAge { Fresh, Stale, Unknown };
+
+// §5.6: the record's object is "foo.cpp.o" / "foo.cpp.obj" next to
+// "foo.cpp.opt.yaml", or the stem itself ("foo.cpp.obj.optrpt", the naming of
+// cmake/simd-lens-records.cmake). Stale when that object is more than one
+// second newer than the record. Without an object the age is unknown: icx on
+// Windows writes records to the working directory, away from the objects.
+RecordAge record_age(const fs::path& record) {
+    const std::string name = path::from_fs(record.filename());
     const std::string stem = name.substr(0, name.size() - record_suffix(name).value_or("").size());
     std::error_code ec;
-    const auto yaml_time = fs::last_write_time(yaml, ec);
-    if (ec) return false;
-    for (const char* ext : {".o", ".obj"}) {
-        const fs::path obj = yaml.parent_path() / path::to_fs(stem + ext);
-        const auto obj_time = fs::last_write_time(obj, ec);
+    const auto record_time = fs::last_write_time(record, ec);
+    if (ec) return RecordAge::Unknown;
+    std::vector<std::string> objects = {stem + ".o", stem + ".obj"};
+    if (stem.ends_with(".o") || stem.ends_with(".obj")) objects.insert(objects.begin(), stem);
+    for (const auto& o : objects) {
+        const auto obj_time = fs::last_write_time(record.parent_path() / path::to_fs(o), ec);
         if (ec) continue;
-        return obj_time - yaml_time > std::chrono::seconds(1);
+        return obj_time - record_time > std::chrono::seconds(1) ? RecordAge::Stale : RecordAge::Fresh;
     }
-    return true;
+    return RecordAge::Unknown;
 }
 
 std::string now_iso8601() {
@@ -227,16 +233,24 @@ int run(const Options& opt) {
     // Collect records.
     std::vector<fs::path> yamls;
     std::vector<fs::path> stale;
+    std::size_t unknown_age = 0;
     for (auto it = fs::recursive_directory_iterator(
              build_dir, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         if (!record_suffix(path::from_fs(it->path().filename()))) continue;
-        if (opt.clean_yaml && is_stale_record(it->path())) {
+        const auto age = opt.clean_yaml ? record_age(it->path()) : RecordAge::Fresh;
+        if (age == RecordAge::Stale) {
             stale.push_back(it->path());
         } else {
+            if (age == RecordAge::Unknown) ++unknown_age;
             yamls.push_back(it->path());
         }
+    }
+    if (unknown_age > 0) {
+        log("warning: --clean-yaml kept {} record(s) with no object next to them; their age is unknown "
+            "(icx on Windows writes records to the working directory: see cmake/simd-lens-records.cmake)",
+            unknown_age);
     }
     if (ec) log("warning: error while scanning {}: {}", resolver.build_dir(), ec.message());
 

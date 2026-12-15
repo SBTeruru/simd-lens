@@ -28,6 +28,22 @@ export function severityOf(
   return 'warning';
 }
 
+/**
+ * Which entries go to the Problems panel (docs/SPECIFICATION.md §6.2.1).
+ * - hotAndOpenFiles: hot (critical) entries everywhere, the rest only for
+ *   files open in an editor tab. Without a profile nothing is hot, so this is
+ *   "open files only": a large project can have hundreds of missed loops.
+ * - all: every warning / critical entry.
+ * - hot: critical entries only.
+ */
+export type ProblemsScope = 'hotAndOpenFiles' | 'all' | 'hot';
+
+export function inProblems(severity: Severity | undefined, scope: ProblemsScope, fileOpen: boolean): boolean {
+  if (severity !== 'warning' && severity !== 'critical') return false;
+  if (scope === 'all' || severity === 'critical') return true;
+  return scope === 'hotAndOpenFiles' && fileOpen;
+}
+
 /** The heaviest of several severities (critical > warning > good). */
 export function worst(severities: Iterable<Severity | undefined>): Severity | undefined {
   let result: Severity | undefined;

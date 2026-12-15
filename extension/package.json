@@ -54,6 +54,17 @@
           "default": "information",
           "markdownDescription": "How missed vectorizations are reported to the Problems panel. They are optimization hints, not defects, so by default they do not colour tabs the way compiler warnings do."
         },
+        "simdLens.problemsScope": {
+          "type": "string",
+          "enum": ["hotAndOpenFiles", "all", "hot"],
+          "enumDescriptions": [
+            "Hot loops (at or above the hotspot threshold) in every file, and all missed / partial entries of files open in an editor tab. Without a profile nothing is hot, so only open files are reported.",
+            "All missed / partial entries of every file.",
+            "Hot loops only (needs a profile)."
+          ],
+          "default": "hotAndOpenFiles",
+          "markdownDescription": "Which entries are reported to the Problems panel. A large project can have hundreds of missed loops, so by default only hot loops are listed project-wide."
+        },
         "simdLens.enabled": {
           "type": "boolean",
           "default": true,

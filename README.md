@@ -33,12 +33,15 @@ To try the VTune view without a profile, configure with
 
 ## Using it on your project
 
-1. Compile with `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`.
-   With Intel icx/icpx, also add `-qopt-report=3` (`/Qopt-report:3` for icx on Windows): their YAML
-   record has no loop vectorization results, only the `.optrpt` report has them. On Windows, icx writes
-   both files to the working directory; name them next to the object with
-   `/clang:-foptimization-record-file=<obj>.opt.yaml` and `/Qopt-report-file:<obj>.optrpt`
-   (see the sample in `CMakeLists.txt`).
+1. Compile with `-O3 -march=native -gline-tables-only` (`/O3 /QxHost -gline-tables-only` for icx on
+   Windows) and let `cmake/simd-lens-records.cmake` add the record options, without editing the project:
+   ```bash
+   cmake -B build -DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake ...
+   ```
+   It adds `-fsave-optimization-record=yaml` for Clang. For Intel icx/icpx it also adds
+   `-qopt-report=3`, because their YAML record has no loop vectorization results and only the `.optrpt`
+   report has them. icx on Windows writes both files to the working directory; the module names them
+   after each object instead, so that `--clean-yaml` can tell whether they are current.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a `POST_BUILD` command).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least
@@ -49,4 +52,6 @@ To try the VTune view without a profile, configure with
    - perf: `perf record -e cpu-clock -F 999 -o perf.data ./app`, then
      `perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 --addr2line-style=addr2line > perf.txt`,
      then `--perf-report perf.txt`
-4. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.
+4. The Problems panel lists hot loops of every file and, for files open in a tab, all missed loops.
+   Set `simdLens.problemsScope` to `all` to list every missed loop of the project.
+5. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.
