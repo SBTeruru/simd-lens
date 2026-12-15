@@ -1,7 +1,8 @@
 # simd-lens
 
 Shows in VS Code which loops the compiler vectorized, and which hot loops it did not.
-Combines Clang / `icpx` optimization records (`*.opt.yaml`) with Intel VTune hotspots.
+Combines Clang / Intel `icx`/`icpx` optimization records (`*.opt.yaml`, and `*.optrpt` for icx/icpx)
+with VTune or perf hotspots.
 See [docs/SPECIFICATION.md](docs/SPECIFICATION.md).
 
 ## Quick start (Milestone 1)
@@ -18,6 +19,10 @@ npm install
 npm test
 ```
 
+With Intel oneAPI on Windows, use the `icx` preset (CMake cannot drive `icpx` there). Run it from a
+shell with the Visual Studio environment (`vcvars64.bat`) and with oneAPI's `compiler\latest\bin` on
+`PATH` and `compiler\latest\lib` on `LIB`, or after oneAPI's `setvars.bat`.
+
 Then open this repository in VS Code and press F5 (**Run SIMD Lens extension**). The Extension
 Development Host opens the `samples/` folder by itself, because VS Code cannot open the same folder in
 two windows. Open `vector_bench.cpp` there. `samples/.vscode/settings.json` points the extension at
@@ -29,6 +34,11 @@ To try the VTune view without a profile, configure with
 ## Using it on your project
 
 1. Compile with `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`.
+   With Intel icx/icpx, also add `-qopt-report=3` (`/Qopt-report:3` for icx on Windows): their YAML
+   record has no loop vectorization results, only the `.optrpt` report has them. On Windows, icx writes
+   both files to the working directory; name them next to the object with
+   `/clang:-foptimization-record-file=<obj>.opt.yaml` and `/Qopt-report-file:<obj>.optrpt`
+   (see the sample in `CMakeLists.txt`).
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a `POST_BUILD` command).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least

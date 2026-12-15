@@ -238,7 +238,12 @@ std::string scalar_of(std::string_view value) {
 }  // namespace
 
 bool is_target_pass(std::string_view pass) {
-    return pass == "loop-vectorize" || pass == "slp-vectorizer";
+    return pass == "loop-vectorize" || pass == "slp-vectorizer" || pass == "intel-slp-vectorizer";
+}
+
+std::string canonical_pass(std::string_view pass) {
+    if (pass == "intel-slp-vectorizer") return "slp-vectorizer";
+    return std::string(pass);
 }
 
 std::vector<RawRemark> parse_opt_yaml(std::string_view text) {
@@ -291,7 +296,11 @@ std::vector<RawRemark> parse_opt_yaml(std::string_view text) {
             if (!split_key_value(line, key, value)) continue;
             if (key == "Pass") {
                 cur.pass = scalar_of(full_value(value, cursor));
-                if (!is_target_pass(cur.pass)) skip = true;
+                if (is_target_pass(cur.pass)) {
+                    cur.pass = canonical_pass(cur.pass);
+                } else {
+                    skip = true;
+                }
             } else if (key == "Name") {
                 cur.name = scalar_of(full_value(value, cursor));
             } else if (key == "Function") {

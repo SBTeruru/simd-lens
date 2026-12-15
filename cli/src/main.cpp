@@ -17,6 +17,7 @@
 #include "simd_lens/aggregator.hpp"
 #include "simd_lens/hash.hpp"
 #include "simd_lens/loop_scanner.hpp"
+#include "simd_lens/optrpt_parser.hpp"
 #include "simd_lens/path_normalizer.hpp"
 #include "simd_lens/perf_parser.hpp"
 #include "simd_lens/profile_join.hpp"
@@ -38,13 +39,14 @@ constexpr std::string_view kUsage =
 
 Options:
   --workspace <dir>      Workspace root; output keys are relative to it.
-  --build-dir <dir>      Directory searched recursively for *.opt.yaml.
+  --build-dir <dir>      Directory searched recursively for *.opt.yaml and
+                         *.optrpt (icx/icpx -qopt-report).
   --vtune-csv <file>     VTune hotspots CSV (source-line grouping).
   --perf-report <file>   `perf report --stdio --no-children --sort srcline
                          -F overhead,sample,srcline` output. Not with --vtune-csv.
   --output <file>        Output JSON (default: <build-dir>/simd-lens.json).
   --include-external     Also emit files outside the workspace.
-  --clean-yaml           Skip and delete stale *.opt.yaml files.
+  --clean-yaml           Skip and delete stale *.opt.yaml / *.optrpt files.
   --help                 Show this help.
   --version              Show the version.
 )";
@@ -136,9 +138,20 @@ std::optional<std::string> read_file(const fs::path& p) {
 
 // §5.6: stale when no sibling object exists, or the object is more than
 // one second newer than the record.
+// Record suffixes: LLVM's YAML record and the icx/icpx text report (§4.1.1).
+constexpr std::string_view kYamlSuffix = ".opt.yaml";
+constexpr std::string_view kOptrptSuffix = ".optrpt";
+
+std::optional<std::string_view> record_suffix(const std::string& name) {
+    for (const auto suffix : {kYamlSuffix, kOptrptSuffix}) {
+        if (name.ends_with(suffix)) return suffix;
+    }
+    return std::nullopt;
+}
+
 bool is_stale_record(const fs::path& yaml) {
     const std::string name = path::from_fs(yaml.filename());
-    const std::string stem = name.substr(0, name.size() - std::string_view(".opt.yaml").size());
+    const std::string stem = name.substr(0, name.size() - record_suffix(name).value_or("").size());
     std::error_code ec;
     const auto yaml_time = fs::last_write_time(yaml, ec);
     if (ec) return false;
@@ -217,7 +230,7 @@ int run(const Options& opt) {
              build_dir, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
-        if (!path::from_fs(it->path().filename()).ends_with(".opt.yaml")) continue;
+        if (!record_suffix(path::from_fs(it->path().filename()))) continue;
         if (opt.clean_yaml && is_stale_record(it->path())) {
             stale.push_back(it->path());
         } else {
@@ -238,7 +251,8 @@ int run(const Options& opt) {
         }
         const std::string yaml_dir =
             path::lexically_normal(path::to_host_form(path::from_fs(y.parent_path()), kWindowsHost));
-        for (RawRemark& r : parse_opt_yaml(*text)) {
+        const bool is_optrpt = path::from_fs(y.filename()).ends_with(kOptrptSuffix);
+        for (RawRemark& r : is_optrpt ? parse_optrpt(*text) : parse_opt_yaml(*text)) {
             const std::string& abs = resolver.resolve(r.file, yaml_dir);
             auto key = resolver.workspace_key(abs);
             if (!key) {

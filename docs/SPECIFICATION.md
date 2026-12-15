@@ -1,7 +1,7 @@
 # simd-lens 技術仕様書
 
 ## 1. 概要
-`simd-lens` は、C++コンパイラ（Clang / Intel `icpx`）が出力する最適化レコード（`*.opt.yaml`）と、プロファイラのホットスポット解析結果（Intel VTune Profiler の CSV、または Linux `perf report` の出力）を統合し、VS Code のエディタ上に **「SIMD化の成否」と「実行コストの重み付け」を可視化する** 開発者向けツールである。表示はビルド（およびプロファイル）完了ごとに自動更新される。
+`simd-lens` は、C++コンパイラ（Clang / Intel `icx`・`icpx`）が出力する最適化レコード（`*.opt.yaml`、icx/icpx ではテキストの最適化レポート `*.optrpt` も）と、プロファイラのホットスポット解析結果（Intel VTune Profiler の CSV、または Linux `perf report` の出力）を統合し、VS Code のエディタ上に **「SIMD化の成否」と「実行コストの重み付け」を可視化する** 開発者向けツールである。表示はビルド（およびプロファイル）完了ごとに自動更新される。
 
 ### 解決する課題
 * コンパイラの `-Rpass` ログは情報量が多すぎ、実行時間のほとんどを占めないコールドコードの警告がノイズになる。
@@ -18,7 +18,8 @@
 
 ```text
 [Build & Profile Artifacts]
-  ├── build/**/*.opt.yaml   (Clang / icpx -fsave-optimization-record=yaml)
+  ├── build/**/*.opt.yaml   (Clang / icx・icpx -fsave-optimization-record=yaml)
+  ├── build/**/*.optrpt     (icx・icpx -qopt-report=3。ループのベクトル化結果はこちらにのみ出る)
   ├── hotspots.csv          (vtune -report hotspots -group-by=source-line -format=csv)  ┐ どちらか一方
   └── perf.txt              (perf report --stdio --sort srcline ...)                   ┘ (オプション)
                                     │
@@ -48,11 +49,12 @@
 ```text
 simd-lens/
 ├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
-├── CMakePresets.json           # Clang / icpx 向けプリセット
+├── CMakePresets.json           # Clang / icx 向けプリセット
 ├── cli/                        # C++23 解析エンジン
 │   ├── include/simd_lens/
 │   │   ├── schema.hpp          # 出力JSONデータ構造・JSONシリアライザ
 │   │   ├── yaml_parser.hpp     # .opt.yaml パーサー
+│   │   ├── optrpt_parser.hpp   # icx/icpx .optrpt パーサー
 │   │   ├── aggregator.hpp      # !Analysis 紐付け・同一行集約
 │   │   ├── profile.hpp         # プロファイル行の共通データ構造
 │   │   ├── vtune_parser.hpp    # VTune CSV パーサー
@@ -133,6 +135,35 @@ simd-lens/
     * `VectorizationFactor` → `vector_width`、`InterleaveCount` → `interleave_count`
     * 要素内のネストした `DebugLoc` はメッセージ連結の対象外。
 * **スカラー表記**: プレーン、シングルクォート（`''` でエスケープ）、ダブルクォート（`\n` 等のエスケープ）に対応する。
+
+#### 4.1.1 Intel icx / icpx（oneAPI 2026.2 で検証済み）
+icx/icpx は `-O3` でループ最適化・ベクトル化に Intel 独自の実装を使うため、**`*.opt.yaml` に `loop-vectorize` のリマークが一切出ない**。YAML に出るのは SLP の `intel-slp-vectorizer` のみで、ループのベクトル化結果はテキストの最適化レポート `*.optrpt`（`-qopt-report=3`、Windows の icx では `/Qopt-report:3`）にだけ出力される。CLI は両方を読む。
+* **`intel-slp-vectorizer`**（YAML）: `slp-vectorizer` として扱う（出力の `pass` も `slp-vectorizer` に正規化）。メッセージ形式は LLVM の SLP と同等（`Stores SLP vectorized with cost -12 ...`）。
+* **`*.optrpt`**（テキスト）: 次の構造を読む。
+  ```text
+  Begin optimization report for: void __cdecl saxpy(float *__restrict, ...)
+
+  LOOP BEGIN at C:\src\vector_bench.cpp (11, 0)
+      remark #15300: LOOP WAS VECTORIZED
+      remark #15305: vectorization support: vector length 16
+  LOOP END
+
+  LOOP BEGIN at C:\src\vector_bench.cpp (11, 0)
+  <Remainder loop for vectorization>
+  LOOP END
+  ```
+  * `Begin optimization report for:` の後ろが関数名（デマングル済み。§5.3 の同一関数判定に使う）。
+  * `LOOP BEGIN at <file> (<line>, <column>)` 〜 `LOOP END` が1ループ。ネスト（インライン展開されたループを含む）に対応する。パスに括弧が含まれうる（`Program Files (x86)`）ため、位置は最後の ` (` から読む。
+  * `<Remainder loop ...>` / `<Peeled loop ...>` の注記を持つループ（剰余・ピール部分）は読み飛ばす。本体ループの判定だけを使う。
+  * `LOOP WAS VECTORIZED`（#15300 等）→ `!Passed` 相当。`#15305 ... vector length N` → `vector_width`。メッセージは `vectorized loop (vector length: N)`（拡張側の成功メッセージ判定 `^vectorized ` に合わせる）。
+  * `loop was not vectorized: <理由>`（大文字小文字は区別しない）→ `!Missed` 相当。ただし `#15541 outer loop is not an auto-vectorization candidate` は外側ループの判定であり、内側ループが個別に判定されるので捨てる。
+  * missed ループ内の他の `#15xxx` リマーク（依存関係など）と `Advice:` リマークは `!Analysis` 相当として同じ行に紐付ける。`--- begin ... summary ---` 〜 `--- end ... ---` のコスト・メモリ参照の要約と、`#25xxx` のループ変換（アンロール等）は捨てる。
+  * リマーク中の `[ <file> (<line>, <col>) ]` は、ループと同じファイルなら `line 19`、別ファイルなら `h.hpp:5` に短縮する。
+  * ベクトル化の判定がないループ（判定リマークを持たないもの）は出力しない。
+  * `pass` は `loop-vectorize` として出力する（拡張の SLP/ループの区別は `pass` で行うため）。
+* **出力先**: Windows の icx（MSVC 互換ドライバ）は `/Fo` を指定してもレコード・レポートを **カレントディレクトリに `<ソース名>.opt.yaml` / `<ソース名>.optrpt`** として書く。同名ソースの衝突と §5.6 の掃除（隣接オブジェクトの判定）のため、`/clang:-foptimization-record-file=<obj>.opt.yaml` と `/Qopt-report-file:<obj>.optrpt` で **オブジェクトの隣** に出力させる（sample の CMakeLists.txt 参照）。
+* **CMake**: Windows では CMake が `icpx` に MSVC 形式のフラグを渡して構成に失敗するため、`icx` を使う（プリセット `icx`）。oneAPI の `setvars.bat` が使えない環境では、`vcvars64.bat` の後に `compiler\latest\bin` を `PATH`、`compiler\latest\lib` を `LIB` に追加すればよい。
+* **検証結果（`samples/vector_bench.cpp`）**: Clang と同じ10エントリが得られ、`partial`（`accumulate<float>` 成功・`accumulate<Opaque>` 失敗）も一致する。違いは `find_first_above`（26行目、早期脱出ループ）で、Clang は missed、icx は vector length 32 で vectorized になる。
 
 ### 4.2 入力データ2: プロファイル（オプション）
 VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力できる（両方の同時指定は入力エラー）。どちらも「ソースファイル × 行」ごとの重みの表に変換され（`profile.hpp`）、§5.4 の同じロジックで結合される。
@@ -309,9 +340,9 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * 拡張はファイルを表示する際と保存時に、ディスク上の内容から同じハッシュを計算し、**不一致ならデータが古いと判断してマーカーを薄く表示（ガターアイコン・ルーラー表示なし）し、ホバーとステータスバーで警告する。** 保存のたびにポップアップ通知が出るのを避けるため、通知ダイアログは使わない。
 * エディタで編集中は `onDidChangeTextDocument` で変更範囲の前後の行数差分を各エントリの行番号に反映し、デコレーション位置を追従させる。追従は再読み込み（JSON 更新）時にリセットされる。
 
-### 5.6 古い `.opt.yaml` の掃除 (`--clean-yaml`)
-ソースの削除・リネームや、ビルドオプションの変更でレコード出力をやめた翻訳単位の `.opt.yaml` はビルドディレクトリに残り続け、古い結果を表示してしまう。`--clean-yaml` 指定時、CLI は以下に該当する `.opt.yaml` を **古いレコード** とみなして読み取り対象から除外し、処理完了後に削除する。
-* 対応するオブジェクトファイル（`foo.cpp.opt.yaml` に対する `foo.cpp.o` / `foo.cpp.obj`）が存在しない。
+### 5.6 古い `.opt.yaml` / `.optrpt` の掃除 (`--clean-yaml`)
+ソースの削除・リネームや、ビルドオプションの変更でレコード出力をやめた翻訳単位の `.opt.yaml` はビルドディレクトリに残り続け、古い結果を表示してしまう。`--clean-yaml` 指定時、CLI は以下に該当する `.opt.yaml` と `.optrpt`（§4.1.1）を **古いレコード** とみなして読み取り対象から除外し、処理完了後に削除する。
+* 対応するオブジェクトファイル（`foo.cpp.opt.yaml` / `foo.cpp.optrpt` に対する `foo.cpp.o` / `foo.cpp.obj`）が存在しない。
 * 対応するオブジェクトファイルの更新時刻が `.opt.yaml` より **1秒を超えて** 新しい（＝レコードを出力せずに再コンパイルされた）。通常のコンパイルでは `.opt.yaml` はオブジェクトと同時かわずかに後に確定するため、許容幅を設けて誤判定を防ぐ。
 
 最新のレコードは削除しない（インクリメンタルビルドでは再コンパイルされない翻訳単位のレコードが再生成されないため）。
@@ -375,11 +406,11 @@ simd-lens-cli \
   [--include-external] \
   [--clean-yaml]
 ```
-* `--build-dir` 以下を再帰的に探索し、全ての `*.opt.yaml` を読み込む。
+* `--build-dir` 以下を再帰的に探索し、全ての `*.opt.yaml` と `*.optrpt`（§4.1.1）を読み込む。
 * `--output` 省略時は `<build-dir>/simd-lens.json`。
 * `--vtune-csv` / `--perf-report` は省略可能（省略時はコンパイラ最適化レコードのみで `simd-lens.json` を生成し、`profile_source: null`）。同時指定は入力エラー。
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
-* `--clean-yaml`: 古い `.opt.yaml` を除外・削除する（§5.6）。
+* `--clean-yaml`: 古い `.opt.yaml` / `.optrpt` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
 * CMake の `POST_BUILD` カスタムコマンドとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される（`POST_BUILD` は対象ターゲットが再リンクされたときのみ実行される）。
   ```cmake
@@ -395,7 +426,7 @@ simd-lens-cli \
 * **Milestone 1 (MVP - 静的解析表示)**
   * `simd-lens-cli`: 軽量カスタム `.opt.yaml` パーサー、`!Analysis` 紐付け・同一行集約、パス正規化、ソースハッシュ、`--include-external` / `--clean-yaml`、`simd-lens.json` 出力の実装。
   * `simd-lens-ext`: `FileSystemWatcher`、緑/黄の行ハイライト、`HoverProvider`、ハッシュ照合による古いデータ表示、編集中の行番号追従の実装。
-  * `samples/vector_bench.cpp` で Clang / `icpx` 両方の出力が正しくマーキングされることを確認。
+  * `samples/vector_bench.cpp` で Clang / `icx` 両方の出力が正しくマーキングされることを確認。icx/icpx はループのベクトル化結果を `.optrpt` にのみ出すため、そのパーサーを追加した（§4.1.1、検証済み）。
 * **Milestone 2 (VTune 連携・ヒートマップ化)**
   * `simd-lens-cli`: VTune `hotspots.csv` パーサー、ループ行範囲の字句走査（§5.4）と範囲合算による結合の実装。
   * `simd-lens-ext`: `critical`（赤ハイライト）表示、`hideColdWarnings` 設定、Problemsパネル連携の実装。

@@ -9,6 +9,7 @@
 #include "simd_lens/aggregator.hpp"
 #include "simd_lens/hash.hpp"
 #include "simd_lens/loop_scanner.hpp"
+#include "simd_lens/optrpt_parser.hpp"
 #include "simd_lens/path_normalizer.hpp"
 #include "simd_lens/perf_parser.hpp"
 #include "simd_lens/profile_join.hpp"
@@ -36,6 +37,15 @@ void check(bool ok, std::string_view expr, const char* file, int line) {
         if (!(va_ == vb_))                                                                 \
             check(false, std::format("{} == {}  ({} vs {})", #a, #b, va_, vb_), __FILE__, \
                   __LINE__);                                                               \
+    } while (0)
+// Computed doubles: compilers may contract or reorder (icx defaults to fast FP).
+#define CHECK_NEAR(a, b)                                                                     \
+    do {                                                                                     \
+        const double va_ = (a);                                                              \
+        const double vb_ = (b);                                                              \
+        if (!(va_ - vb_ < 1e-9 && vb_ - va_ < 1e-9))                                         \
+            check(false, std::format("{} ~= {}  ({} vs {})", #a, #b, va_, vb_), __FILE__,   \
+                  __LINE__);                                                                 \
     } while (0)
 
 std::vector<std::pair<const char*, std::function<void()>>>& registry() {
@@ -157,6 +167,101 @@ TEST(yaml_parses_target_passes_only) {
     CHECK_EQ(r[5].file, std::string("C:/code/simd-lens/samples/a, very long name/vector_bench.cpp"));
     CHECK_EQ(r[5].line, 53);
     CHECK_EQ(r[5].function, std::string("??$accumulate@UOpaque@@@@YAXPEIAUOpaque@@PEIBU0@_K@Z"));
+}
+
+TEST(yaml_canonicalizes_intel_slp) {
+    constexpr std::string_view y = R"(--- !Passed
+Pass:            intel-slp-vectorizer
+Name:            StoresVectorized
+DebugLoc:        { File: 'samples\vector_bench.cpp', Line: 61, Column: 0 }
+Function:        '?scale4@@YAXPEIANPEIBN1@Z'
+Args:
+  - String:          'Stores SLP vectorized with cost '
+  - Cost:            '-12'
+...
+)";
+    const auto r = parse_opt_yaml(y);
+    CHECK_EQ(r.size(), std::size_t{1});
+    if (r.size() != 1) return;
+    CHECK_EQ(r[0].pass, std::string("slp-vectorizer"));
+    CHECK_EQ(r[0].message, std::string("Stores SLP vectorized with cost -12"));
+}
+
+// Excerpt of a real icx 2026.2 -qopt-report=3 report (trailing spaces kept).
+constexpr std::string_view kOptrpt = R"(Begin optimization report for: void __cdecl saxpy(float *__restrict, float const *__restrict, float, unsigned __int64)
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (11, 0)
+    remark #15300: LOOP WAS VECTORIZED
+    remark #15305: vectorization support: vector length 16
+    remark #15389: vectorization support: unmasked unaligned unit stride load: [ C:\code\x (y)\v.cpp (12, 0) ] 
+    remark #15475: --- begin vector loop cost summary ---
+    remark #15476: scalar cost: 7.000000 
+    remark #15488: --- end vector loop cost summary ---
+LOOP END
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (11, 0)
+<Remainder loop for vectorization>
+    remark #15439: remainder loop was vectorized (unmasked)
+LOOP END
+=================================================================
+
+Begin optimization report for: main
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (77, 0)
+    remark #15541: loop was not vectorized: outer loop is not an auto-vectorization candidate.
+
+    LOOP BEGIN at C:\code\x (y)\v.cpp (18, 0)
+        remark #25238: Advice: Runtime dependence checking cannot be applied.
+        remark #15344: Loop was not vectorized: vector dependence prevents vectorization
+        remark #15346: vector dependence: assumed FLOW dependence between [ C:\code\x (y)\v.cpp (19, 0) ] and [ C:\inc\h.hpp (5, 2) ] 
+        remark #25439: Loop unrolled with remainder by 4
+    LOOP END
+
+    LOOP BEGIN at C:\code\x (y)\v.cpp (26, 0)
+    <Peeled loop for vectorization>
+        remark #15344: Loop was not vectorized: peeled
+    LOOP END
+LOOP END
+
+LOOP BEGIN at C:\code\x (y)\v.cpp (35, 0)
+LOOP END
+=================================================================
+)";
+
+TEST(optrpt_parsing) {
+    const auto r = parse_optrpt(kOptrpt);
+    CHECK_EQ(r.size(), std::size_t{4});
+    if (r.size() != 4) return;
+
+    CHECK(r[0].kind == RemarkKind::Passed);
+    CHECK_EQ(r[0].pass, std::string("loop-vectorize"));
+    CHECK_EQ(r[0].file, std::string("C:\\code\\x (y)\\v.cpp"));
+    CHECK_EQ(r[0].line, 11);
+    CHECK_EQ(r[0].vector_width.value_or(-1), 16);
+    CHECK_EQ(r[0].message, std::string("vectorized loop (vector length: 16)"));
+    CHECK(r[0].function.starts_with("void __cdecl saxpy("));
+
+    // Nested loop inside main; the outer loop's 15541 verdict is ignored.
+    CHECK(r[1].kind == RemarkKind::Missed);
+    CHECK_EQ(r[1].line, 18);
+    CHECK_EQ(r[1].function, std::string("main"));
+    CHECK_EQ(r[1].message, std::string("Loop was not vectorized: vector dependence prevents vectorization"));
+    CHECK(r[2].kind == RemarkKind::Analysis);
+    CHECK_EQ(r[2].message, std::string("Advice: Runtime dependence checking cannot be applied."));
+    CHECK(r[3].kind == RemarkKind::Analysis);
+    CHECK_EQ(r[3].message,
+             std::string("vector dependence: assumed FLOW dependence between line 19 and h.hpp:5"));
+
+    // Through the aggregator: details attach to the missed loop.
+    auto remarks = r;
+    const auto files = aggregate(remarks);
+    const auto& list = files.begin()->second;
+    CHECK_EQ(list.size(), std::size_t{2});
+    if (list.size() != 2) return;
+    CHECK(list[1].status == Status::Missed);
+    CHECK_EQ(list[1].messages.size(), std::size_t{3});
+    CHECK(list[0].status == Status::Vectorized);
+    CHECK_EQ(list[0].vector_width.value_or(-1), 16);
 }
 
 TEST(yaml_handles_crlf) {
@@ -408,9 +513,9 @@ TEST(profile_join_sums_loop_range) {
     const auto& a = files["src/a.cpp"].remarks;
     CHECK(a[0].profile.has_value());
     if (a[0].profile) {
-        CHECK_EQ(a[0].profile->cpu_time_sec.value_or(-1), 5.0);       // lines 10-12: 1 + 3 + 1
-        CHECK_EQ(a[0].profile->cpu_time_percent, 50.0);  // of the 10 s total
-        CHECK_EQ(a[0].profile->cpi_rate.value_or(-1), 0.7);  // (1*1 + 0.5*3 + 1*1) / 5
+        CHECK_NEAR(a[0].profile->cpu_time_sec.value_or(-1), 5.0);       // lines 10-12: 1 + 3 + 1
+        CHECK_NEAR(a[0].profile->cpu_time_percent, 50.0);  // of the 10 s total
+        CHECK_NEAR(a[0].profile->cpi_rate.value_or(-1), 0.7);  // (1*1 + 0.5*3 + 1*1) / 5
     }
     CHECK(a[1].profile && a[1].profile->cpu_time_sec == 0.5 && !a[1].profile->samples && !a[1].profile->cpi_rate);
     CHECK(!a[2].profile.has_value());

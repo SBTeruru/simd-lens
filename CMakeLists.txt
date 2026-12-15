@@ -24,6 +24,7 @@ add_library(simd_lens_core STATIC
   cli/src/aggregator.cpp
   cli/src/hash.cpp
   cli/src/loop_scanner.cpp
+  cli/src/optrpt_parser.cpp
   cli/src/path_normalizer.cpp
   cli/src/perf_parser.cpp
   cli/src/profile_join.cpp
@@ -67,8 +68,27 @@ if(SIMD_LENS_BUILD_SAMPLES)
   endif()
 
   add_executable(vector_bench samples/vector_bench.cpp)
-  target_compile_options(vector_bench PRIVATE
-    -O3 -march=native -gline-tables-only -fsave-optimization-record=yaml)
+  if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    # icx on Windows (MSVC-style driver). It writes the records to the
+    # working directory, so name them next to the object, where
+    # simd-lens-cli --clean-yaml looks for the sibling object (§5.6).
+    set(_records "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/vector_bench.dir/samples/vector_bench.cpp")
+    target_compile_options(vector_bench PRIVATE
+      /O3 /QxHost -gline-tables-only
+      "/clang:-foptimization-record-file=${_records}.opt.yaml")
+  else()
+    target_compile_options(vector_bench PRIVATE
+      -O3 -march=native -gline-tables-only -fsave-optimization-record=yaml)
+  endif()
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+    # icx/icpx keep loop vectorization results out of the YAML record (only
+    # intel-slp-vectorizer appears there): they go to the text report.
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      target_compile_options(vector_bench PRIVATE /Qopt-report:3 "/Qopt-report-file:${_records}.optrpt")
+    else()
+      target_compile_options(vector_bench PRIVATE -qopt-report=3)
+    endif()
+  endif()
   # Keep line tables at link time too: on Windows this makes lld-link write
   # vector_bench.pdb, which VTune needs to map samples to source lines.
   target_link_options(vector_bench PRIVATE -g)

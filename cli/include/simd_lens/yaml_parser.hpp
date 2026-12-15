@@ -26,8 +26,13 @@ struct RawRemark {
     std::optional<int> interleave_count;
 };
 
-// Returns true for the passes simd-lens extracts (loop-vectorize, slp-vectorizer).
+// Returns true for the passes simd-lens extracts: loop-vectorize and
+// slp-vectorizer, plus icx/icpx's intel-slp-vectorizer.
 bool is_target_pass(std::string_view pass);
+
+// The name a target pass is reported under: intel-slp-vectorizer becomes
+// slp-vectorizer, so the extension treats both alike. Others are unchanged.
+std::string canonical_pass(std::string_view pass);
 
 // Parses one .opt.yaml document stream. Documents of other passes and
 // documents without a DebugLoc are dropped. Malformed lines are skipped.
