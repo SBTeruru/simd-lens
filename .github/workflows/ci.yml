@@ -18,7 +18,20 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     steps:
-      - uses: actions/checkout@v5
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch (it initializes a SHA-1 repository), so check out with git.
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --quiet --depth 1 \
+            "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+          git log -1 --format='%H %s'
 
       - name: Install Ninja and Clang (Linux)
         if: runner.os == 'Linux'
@@ -63,7 +76,20 @@ jobs:
       run:
         working-directory: extension
     steps:
-      - uses: actions/checkout@v5
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch (it initializes a SHA-1 repository), so check out with git.
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --quiet --depth 1 \
+            "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+          git log -1 --format='%H %s'
       - uses: actions/setup-node@v5
         with:
           node-version: 22
