@@ -2,19 +2,11 @@
 // visible missed / partial entry, anchored on the loop keyword.
 import * as vscode from 'vscode';
 import { hoverAnchor } from './anchor';
-import { primaryReason } from './messages';
+import { diagnosticMessage } from './messages';
 import type { FileRecord, ReportStore } from './model';
-import type { RemarkEntry } from './schema';
 import { readSettings } from './settings';
 import { severityOf } from './severity';
 
-
-function summary(r: RemarkEntry): string {
-  const what = r.status === 'partial' ? 'Partially vectorized' : 'Missed vectorization';
-  const cpu = r.profile ? ` (CPU ${r.profile.cpu_time_percent.toFixed(1)}%)` : '';
-  const reason = primaryReason(r);
-  return `${what}${cpu}${reason ? `: ${reason}` : ''}`;
-}
 
 export class ProblemsReporter implements vscode.Disposable {
   private readonly collection = vscode.languages.createDiagnosticCollection('simd-lens');
@@ -70,7 +62,7 @@ export class ProblemsReporter implements vscode.Disposable {
 
   private async diagnosticsFor(record: FileRecord): Promise<vscode.Diagnostic[]> {
     const settings = readSettings(record.uri);
-    if (!settings.enabled) return [];
+    if (!settings.enabled || settings.problemsSeverity === 'off') return [];
     const visible = record.entry.remarks
       .map((r, i) => ({ r, i, severity: severityOf(r, settings, record.profileAvailable) }))
       .filter((x) => x.severity === 'warning' || x.severity === 'critical');
@@ -101,8 +93,12 @@ export class ProblemsReporter implements vscode.Disposable {
         : new vscode.Range(line, 0, line, text?.length ?? 0);
       const d = new vscode.Diagnostic(
         range,
-        summary(r),
-        severity === 'critical' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information,
+        diagnosticMessage(r, severity === 'critical'),
+        // "information" keeps tabs and the explorer uncoloured: these are
+        // optimization hints, not defects. "warning" raises hot loops only.
+        settings.problemsSeverity === 'warning' && severity === 'critical'
+          ? vscode.DiagnosticSeverity.Warning
+          : vscode.DiagnosticSeverity.Information,
       );
       d.source = 'simd-lens';
       d.code = r.pass;

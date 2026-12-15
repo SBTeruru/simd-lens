@@ -320,6 +320,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * `simdLens.hotspotThresholdPercent`: `critical` と判定する最小CPU時間割合（デフォルト: `5.0`）
 * `simdLens.hideColdWarnings`: `true` の場合、プロファイルが存在する状態（`profile_source` が `null` でない）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
 * `simdLens.showSlpMissed`: `slp-vectorizer` の `missed` を表示する（デフォルト: `false`）
+* `simdLens.problemsSeverity`: Problems パネルへの報告方法（§6.2.1）。`"information"`（デフォルト）/ `"warning"` / `"off"`
 * `simdLens.enabled`: マーキング表示のON/OFFトグル（デフォルト: `true`）
 
 ### 6.2 コマンド (`contributes.commands`)
@@ -329,8 +330,13 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 
 ### 6.2.1 問題（Problems）パネル
 表示中の `critical` / `warning` エントリを診断として常時出力する（`source: simd-lens`、`code`: pass 名）。
-* `critical` → `Warning`、`warning` → `Information` の重要度。
-* 範囲はホバーと同じループキーワード（§6.3）。メッセージは `Missed vectorization (CPU 49.0%): <最も具体的な理由>`。
+* **重要度**は `simdLens.problemsSeverity` で決める。
+  * `"information"`（デフォルト）: すべて `Information`。
+  * `"warning"`: `critical` のみ `Warning`、それ以外は `Information`。
+  * `"off"`: 出力しない。
+  * デフォルトを `Information` にする理由: VS Code は `Warning` 以上の診断を持つファイルのエディタタブとエクスプローラーを黄色く色付けする。SIMD 化の失敗はコードの誤りではなく最適化の余地であり、コンパイラ警告や git の変更と同じ色で表示すると紛らわしいため（M3 後のフィードバックで変更。それ以前は `critical` を `Warning` で出していた）。
+* `critical` であることは重要度ではなく **メッセージ** で示す: `Hot loop not vectorized (CPU 75.9%): <最も具体的な理由>`（partial は `Hot loop partially vectorized`）。`warning` は `Missed vectorization (CPU 1.7%): ...` / `Partially vectorized: ...`。
+* 範囲はホバーと同じループキーワード（§6.3）。
 * JSON 再読み込み・設定変更時は全ファイル、編集時はそのファイルのみ（追従後の行で）更新する。
 
 ### 6.3 ホバー表示内容

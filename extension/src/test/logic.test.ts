@@ -6,7 +6,19 @@ import { projectStats, severityOf, summarize, worst, type SeveritySettings } fro
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
-import { primaryReason, profileLine, splitMessages } from '../messages';
+import { diagnosticMessage, primaryReason, profileLine, splitMessages } from '../messages';
+
+test('diagnosticMessage marks hot loops in the text', () => {
+  const reason = 'loop not vectorized: cannot identify array bounds';
+  const hotMissed = remark({ messages: ['loop not vectorized', reason], profile: vt(75.87) });
+  assert.equal(diagnosticMessage(hotMissed, true), `Hot loop not vectorized (CPU 75.9%): ${reason}`);
+  assert.equal(diagnosticMessage(hotMissed, false), `Missed vectorization (CPU 75.9%): ${reason}`);
+  assert.equal(
+    diagnosticMessage(remark({ status: 'partial', messages: ['vectorized loop (vectorization width: 8, interleaved count: 4)', 'loop not vectorized'], profile: vt(9.88) }), true),
+    'Hot loop partially vectorized (CPU 9.9%): loop not vectorized',
+  );
+  assert.equal(diagnosticMessage(remark({ messages: [] }), false), 'Missed vectorization');
+});
 
 test('projectStats counts loops and resolved hotspots', () => {
   const hot = (status: 'vectorized' | 'missed' | 'partial', pct: number) => remark({ status, profile: vt(pct) });

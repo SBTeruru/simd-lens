@@ -35,3 +35,21 @@ export function profileLine(r: RemarkEntry, source: ProfileSource | null): strin
   if (source === 'perf') s += ' (perf)';
   return s;
 }
+
+/**
+ * Problems-panel message. Hot entries say so in the text, so the panel can
+ * use the Information level for all of them (docs/SPECIFICATION.md §6.2.1).
+ */
+export function diagnosticMessage(r: RemarkEntry, hot: boolean): string {
+  const partial = r.status === 'partial';
+  const what = hot
+    ? partial
+      ? 'Hot loop partially vectorized'
+      : 'Hot loop not vectorized'
+    : partial
+      ? 'Partially vectorized'
+      : 'Missed vectorization';
+  const cpu = r.profile ? ` (CPU ${r.profile.cpu_time_percent.toFixed(1)}%)` : '';
+  const reason = primaryReason(r);
+  return `${what}${cpu}${reason ? `: ${reason}` : ''}`;
+}

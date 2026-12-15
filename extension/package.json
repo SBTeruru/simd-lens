@@ -43,6 +43,17 @@
           "default": false,
           "markdownDescription": "Show `slp-vectorizer` missed remarks. Clang emits one for nearly every non-vectorized line, so they are hidden by default."
         },
+        "simdLens.problemsSeverity": {
+          "type": "string",
+          "enum": ["information", "warning", "off"],
+          "enumDescriptions": [
+            "All entries are Information diagnostics: listed in the Problems panel without colouring editor tabs or the explorer.",
+            "Hot missed loops are Warning diagnostics (tabs and the explorer turn yellow); the rest are Information.",
+            "Do not report to the Problems panel."
+          ],
+          "default": "information",
+          "markdownDescription": "How missed vectorizations are reported to the Problems panel. They are optimization hints, not defects, so by default they do not colour tabs the way compiler warnings do."
+        },
         "simdLens.enabled": {
           "type": "boolean",
           "default": true,
