@@ -23,9 +23,16 @@ Development Host opens the `samples/` folder by itself, because VS Code cannot o
 two windows. Open `vector_bench.cpp` there. `samples/.vscode/settings.json` points the extension at
 `build/simd-lens.json`.
 
+To try the VTune view without a profile, configure with
+`-DSIMD_LENS_SAMPLE_VTUNE_CSV=samples/hotspots.synthetic.csv`. That CSV contains made-up numbers.
+
 ## Using it on your project
 
 1. Compile with `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a `POST_BUILD` command).
-3. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.
+3. Optional: add VTune hotspots with
+   `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma > hotspots.csv`
+   and `--vtune-csv hotspots.csv`. Missed loops that take at least `simdLens.hotspotThresholdPercent`
+   of the CPU time are shown in red.
+4. The extension picks up `${workspaceFolder}/build/simd-lens.json`. You can change this with `simdLens.jsonPath`.

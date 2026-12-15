@@ -1,7 +1,9 @@
 // simd-lens-cli: merges LLVM optimization records (and, from M2, VTune
 // hotspots) into simd-lens.json. See docs/SPECIFICATION.md §7.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <map>
 #include <format>
 #include <fstream>
 #include <optional>
@@ -10,13 +12,15 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <vector>
 
 #include "simd_lens/aggregator.hpp"
 #include "simd_lens/hash.hpp"
+#include "simd_lens/loop_scanner.hpp"
 #include "simd_lens/path_normalizer.hpp"
+#include "simd_lens/profile_join.hpp"
 #include "simd_lens/schema.hpp"
+#include "simd_lens/vtune_parser.hpp"
 #include "simd_lens/yaml_parser.hpp"
 
 namespace fs = std::filesystem;
@@ -34,7 +38,7 @@ constexpr std::string_view kUsage =
 Options:
   --workspace <dir>      Workspace root; output keys are relative to it.
   --build-dir <dir>      Directory searched recursively for *.opt.yaml.
-  --vtune-csv <file>     VTune hotspots CSV (source-line grouping). [M2]
+  --vtune-csv <file>     VTune hotspots CSV (source-line grouping).
   --output <file>        Output JSON (default: <build-dir>/simd-lens.json).
   --include-external     Also emit files outside the workspace.
   --clean-yaml           Skip and delete stale *.opt.yaml files.
@@ -173,8 +177,20 @@ int run(const Options& opt) {
         log("error: workspace not found: {}", resolver.workspace());
         return kExitInputError;
     }
+    std::optional<VTuneTable> vtune;
     if (opt.vtune_csv) {
-        log("warning: --vtune-csv is not supported yet (Milestone 2); ignoring it");
+        const std::string csv_path = resolver.normalize_input(*opt.vtune_csv);
+        const auto csv = read_file(path::to_fs(csv_path));
+        if (!csv) {
+            log("error: cannot read VTune CSV: {}", csv_path);
+            return kExitInputError;
+        }
+        auto parsed = parse_vtune_csv(*csv);
+        if (!parsed.table) {
+            log("error: {}: {}", csv_path, parsed.error);
+            return kExitInputError;
+        }
+        vtune = std::move(parsed.table);
     }
 
     // Collect records.
@@ -195,7 +211,7 @@ int run(const Options& opt) {
 
     // Parse and normalize.
     std::vector<RawRemark> remarks;
-    std::unordered_map<std::string, std::string> key_to_abs;
+    std::map<std::string, std::string> key_to_abs;
     std::size_t dropped_external = 0;
     for (const auto& y : yamls) {
         const auto text = read_file(y);
@@ -224,13 +240,34 @@ int run(const Options& opt) {
     Report report;
     report.generated_at = now_iso8601();
     report.workspace_root = resolver.workspace();
-    report.vtune_available = false;
+    report.vtune_available = vtune.has_value();
     std::size_t entries = 0;
     for (auto& [key, list] : aggregate(remarks)) {
         FileEntry& fe = report.files[key];
-        fe.hash = hash_file(path::to_fs(key_to_abs.at(key)));
+        if (const auto src = read_file(path::to_fs(key_to_abs.at(key)))) {
+            fe.hash = source_hash(*src);
+            const auto is_loop = [](const Remark& r) { return r.pass == "loop-vectorize"; };
+            if (std::ranges::any_of(list, is_loop)) {
+                const LoopScanner scanner(*src);
+                for (Remark& r : list) {
+                    if (is_loop(r)) r.end_line = scanner.loop_end_line(r.line);
+                }
+            }
+        }
         entries += list.size();
         fe.remarks = std::move(list);
+    }
+
+    std::string vtune_note;
+    if (vtune) {
+        const auto js = attach_vtune(
+            *vtune, report.files, key_to_abs,
+            [&](std::string_view p) { return resolver.resolve(p, resolver.build_dir()); }, kWindowsHost);
+        vtune_note = std::format(", VTune: {} of {} row(s) matched", js.matched_rows, vtune->rows.size());
+        if (js.ambiguous_rows > 0) {
+            log("warning: {} VTune row(s) skipped: their file name matches several source files",
+                js.ambiguous_rows);
+        }
     }
 
     const fs::path out = opt.output ? path::to_fs(resolver.normalize_input(*opt.output))
@@ -245,10 +282,10 @@ int run(const Options& opt) {
         if (ec) log("warning: cannot delete stale record {}: {}", path::from_fs(s), ec.message());
     }
 
-    log("simd-lens: {} record file(s), {} remark(s) -> {} entr{} in {} file(s){}{} -> {}",
+    log("simd-lens: {} record file(s), {} remark(s) -> {} entr{} in {} file(s){}{}{} -> {}",
         yamls.size(), remarks.size(), entries, entries == 1 ? "y" : "ies", report.files.size(),
         dropped_external ? std::format(", {} external remark(s) skipped", dropped_external) : "",
-        stale.empty() ? "" : std::format(", {} stale record(s) deleted", stale.size()),
+        stale.empty() ? "" : std::format(", {} stale record(s) deleted", stale.size()), vtune_note,
         path::from_fs(out));
     return kExitOk;
 }

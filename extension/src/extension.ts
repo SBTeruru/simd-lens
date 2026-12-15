@@ -4,6 +4,8 @@ import * as path from 'path';
 import { Decorator } from './decorator';
 import { badge, SimdLensHoverProvider, vtuneLine } from './hover';
 import { ReportStore } from './model';
+import { primaryReason } from './messages';
+import { ProblemsReporter } from './problems';
 import { readSettings } from './settings';
 import { compareSeverity, severityOf, type Severity } from './severity';
 
@@ -11,6 +13,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('SIMD Lens');
   const store = new ReportStore(log);
   const decorator = new Decorator(context.extensionUri, store);
+  const problems = new ProblemsReporter(store);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'simdLens.refresh';
 
@@ -37,12 +40,18 @@ export function activate(context: vscode.ExtensionContext): void {
     log,
     store,
     decorator,
+    problems,
     status,
-    store.onDidChange(refreshFor),
+    store.onDidChange((uri) => {
+      refreshFor(uri);
+      problems.schedule(uri);
+    }),
     vscode.window.onDidChangeVisibleTextEditors(() => refreshFor(undefined)),
     vscode.window.onDidChangeActiveTextEditor(updateStatus),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('simdLens')) refreshFor(undefined);
+      if (!e.affectsConfiguration('simdLens')) return;
+      refreshFor(undefined);
+      problems.schedule();
     }),
     vscode.languages.registerHoverProvider({ scheme: 'file' }, new SimdLensHoverProvider(store)),
     vscode.commands.registerCommand('simdLens.toggle', async () => {
@@ -88,7 +97,7 @@ async function showHotspots(store: ReportStore): Promise<void> {
       items.push({
         label: `${severity === 'critical' ? '$(error)' : '$(warning)'} ${path.basename(record.uri.fsPath)}:${line + 1}`,
         description: `${badge(r)} · ${r.pass}${vtuneLine(r) ? ` · ${vtuneLine(r)}` : ''}`,
-        detail: `${relative} — ${r.messages.find((m) => m.includes(':')) ?? r.messages[0] ?? ''}`,
+        detail: `${relative} — ${primaryReason(r)}`,
         uri: record.uri,
         line,
         severity,

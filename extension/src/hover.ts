@@ -64,7 +64,13 @@ export class SimdLensHoverProvider implements vscode.HoverProvider {
       if (i > 0) md.appendMarkdown('\n\n---\n\n');
       md.appendMarkdown(`**${badge(r)}** · \`${r.pass}\`\n\n`);
       const vt = vtuneLine(r);
-      if (vt) md.appendMarkdown(`${vt}\n\n`);
+      // Loop range, moved along with the tracked header line.
+      let range = '';
+      if (r.end_line !== null && r.end_line > r.line) {
+        const shift = state.lines[state.record.entry.remarks.indexOf(r)] - (r.line - 1);
+        range = `Loop: lines ${r.line + shift}–${r.end_line + shift}`;
+      }
+      if (vt || range) md.appendMarkdown(`${[vt, range].filter(Boolean).join(' · ')}\n\n`);
       for (const m of r.messages) md.appendMarkdown(`- ${escapeMarkdown(m)}\n`);
     });
     return new vscode.Hover(md, new vscode.Range(position.line, anchor.start, position.line, anchor.end));

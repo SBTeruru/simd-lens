@@ -109,6 +109,11 @@ export class ReportStore implements vscode.Disposable {
     return state;
   }
 
+  /** Tracked state of a file if its document is open and has been displayed. */
+  trackedState(uri: vscode.Uri): DocState | undefined {
+    return this.docs.get(docKey(uri));
+  }
+
   /** Remarks of a document grouped by their current 0-based line. */
   remarksByLine(state: DocState): Map<number, RemarkEntry[]> {
     const byLine = new Map<number, RemarkEntry[]>();

@@ -6,6 +6,29 @@ import { severityOf, summarize, worst, type SeveritySettings } from '../severity
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
+import { primaryReason } from '../messages';
+
+test('primaryReason prefers the specific failure, first line only', () => {
+  const partial = remark({
+    status: 'partial',
+    messages: [
+      'vectorized loop (vectorization width: 8, interleaved count: 4)',
+      'loop not vectorized',
+      'loop not vectorized: call instruction cannot be vectorized',
+    ],
+  });
+  assert.equal(primaryReason(partial), 'loop not vectorized: call instruction cannot be vectorized');
+  assert.equal(
+    primaryReason(remark({ messages: ['loop not vectorized', 'loop not vectorized: unsafe deps.\nBackward dependence at C:/x.cpp:36:0'] })),
+    'loop not vectorized: unsafe deps.',
+  );
+  assert.equal(primaryReason(remark({ messages: ['loop not vectorized'] })), 'loop not vectorized');
+  assert.equal(
+    primaryReason(remark({ status: 'vectorized', messages: ['vectorized loop (vectorization width: 8, interleaved count: 4)'] })),
+    'vectorized loop (vectorization width: 8, interleaved count: 4)',
+  );
+  assert.equal(primaryReason(remark({ messages: [] })), '');
+});
 
 test('hoverAnchor picks the loop keyword, else the first token', () => {
   assert.deepEqual(hoverAnchor('    for (std::size_t i = 0; i < n; ++i) {'), { start: 4, end: 7 });

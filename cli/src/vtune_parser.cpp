@@ -1,0 +1,149 @@
+#include "simd_lens/vtune_parser.hpp"
+
+#include <charconv>
+
+namespace simd_lens {
+
+namespace {
+
+std::string_view trim(std::string_view s) {
+    const auto b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string_view::npos) return {};
+    const auto e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+// Reads one CSV record starting at pos; handles quoted fields with embedded
+// delimiters, doubled quotes and newlines. Returns false at end of input.
+bool read_record(std::string_view text, std::size_t& pos, char delim, std::vector<std::string>& out) {
+    out.clear();
+    if (pos >= text.size()) return false;
+    std::string field;
+    bool quoted = false;
+    while (pos < text.size()) {
+        const char c = text[pos++];
+        if (quoted) {
+            if (c == '"') {
+                if (pos < text.size() && text[pos] == '"') {
+                    field += '"';
+                    ++pos;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field += c;
+            }
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == delim) {
+            out.push_back(std::move(field));
+            field.clear();
+        } else if (c == '\n') {
+            break;
+        } else if (c != '\r') {
+            field += c;
+        }
+    }
+    out.push_back(std::move(field));
+    return true;
+}
+
+std::optional<double> to_double(std::string_view s) {
+    s = trim(s);
+    if (s.ends_with('s')) s.remove_suffix(1);  // tolerate "1.23s"
+    if (s.empty()) return std::nullopt;
+    double v = 0.0;
+    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || p != s.data() + s.size()) return std::nullopt;
+    return v;
+}
+
+std::optional<int> to_int(std::string_view s) {
+    s = trim(s);
+    int v = 0;
+    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || p != s.data() + s.size() || v <= 0) return std::nullopt;
+    return v;
+}
+
+int find_column(const std::vector<std::string>& header, std::initializer_list<std::string_view> names) {
+    for (const auto name : names) {
+        for (std::size_t i = 0; i < header.size(); ++i) {
+            if (trim(header[i]) == name) return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+}  // namespace
+
+VTuneParseResult parse_vtune_csv(std::string_view text) {
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+
+    // Skip blank lines before the header, then detect the delimiter from it.
+    std::size_t pos = 0;
+    while (pos < text.size() && (text[pos] == '\n' || text[pos] == '\r')) ++pos;
+    const auto header_end = text.find('\n', pos);
+    const std::string_view header_line = text.substr(pos, header_end == std::string_view::npos
+                                                              ? std::string_view::npos
+                                                              : header_end - pos);
+    char delim = ',';
+    if (header_line.find(',') == std::string_view::npos) {
+        if (header_line.find('\t') != std::string_view::npos) {
+            delim = '\t';
+        } else if (header_line.find(';') != std::string_view::npos) {
+            delim = ';';
+        }
+    }
+
+    std::vector<std::string> header;
+    if (!read_record(text, pos, delim, header)) return {std::nullopt, "empty CSV"};
+
+    const int col_file = find_column(header, {"Source File"});
+    const int col_line = find_column(header, {"Source Line"});
+    int col_cpu = find_column(header, {"CPU Time", "CPU Time:Self", "CPU Time:Total"});
+    if (col_cpu < 0) {
+        for (std::size_t i = 0; i < header.size(); ++i) {
+            if (trim(header[i]).starts_with("CPU Time")) {
+                col_cpu = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    const int col_cpi = find_column(header, {"CPI Rate"});
+    if (col_file < 0 || col_line < 0 || col_cpu < 0) {
+        std::string missing;
+        for (const auto& [col, name] : {std::pair{col_file, "Source File"}, std::pair{col_line, "Source Line"},
+                                        std::pair{col_cpu, "CPU Time"}}) {
+            if (col < 0) missing += std::string(missing.empty() ? "" : ", ") + name;
+        }
+        return {std::nullopt, "missing column(s): " + missing +
+                                  " (expected `vtune -report hotspots -group-by=source-line -format=csv`)"};
+    }
+
+    VTuneTable table;
+    table.has_cpi = col_cpi >= 0;
+    std::vector<std::string> rec;
+    const auto field = [&](int col) -> std::string_view {
+        return col < static_cast<int>(rec.size()) ? std::string_view(rec[static_cast<std::size_t>(col)])
+                                                  : std::string_view{};
+    };
+    while (read_record(text, pos, delim, rec)) {
+        if (rec.size() == 1 && trim(rec[0]).empty()) continue;
+        const auto cpu = to_double(field(col_cpu));
+        if (!cpu) continue;
+        table.total_cpu_time += *cpu;
+        const auto line = to_int(field(col_line));
+        const auto file = trim(field(col_file));
+        if (!line || file.empty() || file.starts_with('[')) continue;  // "[Unknown]" etc.
+        VTuneRow row;
+        row.source_file = std::string(file);
+        row.source_line = *line;
+        row.cpu_time_sec = *cpu;
+        if (table.has_cpi) row.cpi_rate = to_double(field(col_cpi));
+        table.rows.push_back(std::move(row));
+    }
+    return {std::move(table), {}};
+}
+
+}  // namespace simd_lens

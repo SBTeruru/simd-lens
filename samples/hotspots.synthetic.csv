@@ -1,0 +1,10 @@
+Source Line,Source File,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPI Rate,Module
+12,vector_bench.cpp,1.20,1.20,0,0.42,vector_bench.exe
+19,vector_bench.cpp,3.10,3.10,0,1.85,vector_bench.exe
+18,vector_bench.cpp,0.20,0.20,0,0.90,vector_bench.exe
+36,vector_bench.cpp,0.15,0.15,0,1.10,vector_bench.exe
+53,vector_bench.cpp,1.60,1.60,0,0.95,vector_bench.exe
+27,vector_bench.cpp,0.02,0.02,0,0.60,vector_bench.exe
+62,vector_bench.cpp,0.01,0.01,0,0.50,vector_bench.exe
+72,vector_bench.cpp,0.05,0.05,0,0.70,vector_bench.exe
+[Unknown],[Unknown],0.40,0.40,0,1.00,ntdll.dll

@@ -8,8 +8,11 @@
 
 #include "simd_lens/aggregator.hpp"
 #include "simd_lens/hash.hpp"
+#include "simd_lens/loop_scanner.hpp"
 #include "simd_lens/path_normalizer.hpp"
+#include "simd_lens/profile_join.hpp"
 #include "simd_lens/schema.hpp"
+#include "simd_lens/vtune_parser.hpp"
 #include "simd_lens/yaml_parser.hpp"
 
 using namespace simd_lens;
@@ -291,6 +294,123 @@ TEST(json_output) {
 
     Report empty;
     CHECK(to_json(empty).contains("\"files\": {}"));
+}
+
+// Lines are numbered in the comments on the right.
+constexpr std::string_view kLoopSource = R"SRC(#include <x>
+void f(int* a, int n) {                         // 2
+    for (int i = 0; i < n; ++i) {               // 3
+        a[i] = "}{" [0] + '}';                  // 4  literals ignored
+        /* } */ // }                            // 5  comments ignored
+    }                                           // 6
+    for (int i = 0; i < n; ++i)                 // 7
+        a[i] = [&] { return i; }();             // 8  single statement with braces
+    while (n > 0)                               // 9
+        if (a[n])                               // 10
+            --n;                                // 11
+        else                                    // 12
+            for (;;) break;                     // 13
+    do {                                        // 14
+        --n;                                    // 15
+    } while (n > 0);                            // 16
+    for (auto x : R"x(
+      )" } )x") {}                              // 18 raw string ignored
+#define LOOP for (;;) {
+    for (int i = 0; i < 1'000; ++i) a[i] = 0;   // 20 digit separator
+    for (int i = 0; i < n; ++i                  // 21 unbalanced
+}
+)SRC";
+
+TEST(loop_scanner_ranges) {
+    const LoopScanner s(kLoopSource);
+    CHECK_EQ(s.loop_end_line(3).value_or(-1), 6);
+    CHECK_EQ(s.loop_end_line(7).value_or(-1), 8);
+    CHECK_EQ(s.loop_end_line(9).value_or(-1), 13);
+    CHECK_EQ(s.loop_end_line(13).value_or(-1), 13);
+    CHECK_EQ(s.loop_end_line(14).value_or(-1), 16);
+    CHECK(!s.loop_end_line(16).has_value());  // "} while" closes the do loop
+    CHECK_EQ(s.loop_end_line(17).value_or(-1), 18);
+    CHECK(!s.loop_end_line(19).has_value());  // inside #define
+    CHECK_EQ(s.loop_end_line(20).value_or(-1), 20);
+    CHECK(!s.loop_end_line(21).has_value());
+    CHECK(!s.loop_end_line(2).has_value());  // no loop keyword
+}
+
+TEST(vtune_csv_parsing) {
+    const std::string_view csv =
+        "\xEF\xBB\xBF" "Source Line,Source File,CPU Time,CPU Time:Effective Time,CPI Rate,Module\r\n"
+        "12,vector_bench.cpp,1.5,1.5,0.5,vector_bench.exe\r\n"
+        "13,\"dir, with comma/vector_bench.cpp\",0.5,0.5,,vector_bench.exe\r\n"
+        "[Unknown],[Unknown],2.0,2.0,1.0,ntdll.dll\r\n"
+        "\r\n";
+    const auto r = parse_vtune_csv(csv);
+    CHECK(r.table.has_value());
+    if (!r.table) return;
+    CHECK_EQ(r.table->rows.size(), std::size_t{2});
+    CHECK_EQ(r.table->total_cpu_time, 4.0);
+    CHECK(r.table->has_cpi);
+    CHECK_EQ(r.table->rows[0].source_line, 12);
+    CHECK_EQ(r.table->rows[0].cpi_rate.value_or(-1), 0.5);
+    CHECK_EQ(r.table->rows[1].source_file, std::string("dir, with comma/vector_bench.cpp"));
+    CHECK(!r.table->rows[1].cpi_rate.has_value());
+
+    const auto tabs = parse_vtune_csv("Source File\tSource Line\tCPU Time\na.cpp\t3\t0.25\n");
+    CHECK(tabs.table && tabs.table->rows.size() == 1 && !tabs.table->has_cpi);
+
+    const auto bad = parse_vtune_csv("Function,CPU Time\nf,1\n");
+    CHECK(!bad.table);
+    CHECK(bad.error.contains("Source File"));
+}
+
+TEST(vtune_join_sums_loop_range) {
+    std::map<std::string, FileEntry> files;
+    Remark loop;
+    loop.line = 10;
+    loop.end_line = 12;
+    loop.pass = "loop-vectorize";
+    Remark slp;
+    slp.line = 20;
+    slp.pass = "slp-vectorizer";
+    Remark cold;
+    cold.line = 30;
+    files["src/a.cpp"].remarks = {loop, slp, cold};
+    files["lib/b.cpp"].remarks = {loop};
+    files["other/b.cpp"].remarks = {loop};
+
+    VTuneTable t;
+    t.total_cpu_time = 10.0;
+    t.has_cpi = true;
+    t.rows = {
+        {"a.cpp", 10, 1.0, 1.0},  // header line
+        {"a.cpp", 11, 3.0, 0.5},  // body
+        {"a.cpp", 13, 9.0, 2.0},  // after the loop
+        {"a.cpp", 20, 0.5, std::nullopt},
+        {"b.cpp", 11, 1.0, 1.0},       // ambiguous: lib/b.cpp and other/b.cpp
+        {"lib/b.cpp", 11, 2.0, 1.0},   // suffix disambiguates
+        {"C:\\w\\src\\a.cpp", 12, 1.0, 1.0},  // absolute
+        {"gone.cpp", 1, 1.0, 1.0},
+    };
+    const auto host = [](std::string_view p) { return path::to_host_form(p, kWindowsHost); };
+    const std::map<std::string, std::string> key_to_abs = {{"src/a.cpp", host("C:/w/src/a.cpp")},
+                                                           {"lib/b.cpp", host("C:/w/lib/b.cpp")},
+                                                           {"other/b.cpp", host("C:/w/other/b.cpp")}};
+    const auto st = attach_vtune(t, files, key_to_abs,
+                                 [](std::string_view p) { return path::lexically_normal(p); }, true);
+    CHECK_EQ(st.matched_rows, std::size_t{6});
+    CHECK_EQ(st.ambiguous_rows, std::size_t{1});
+    CHECK_EQ(st.unmatched_rows, std::size_t{1});
+
+    const auto& a = files["src/a.cpp"].remarks;
+    CHECK(a[0].vtune.has_value());
+    if (a[0].vtune) {
+        CHECK_EQ(a[0].vtune->cpu_time_sec, 5.0);       // lines 10-12: 1 + 3 + 1
+        CHECK_EQ(a[0].vtune->cpu_time_percent, 50.0);  // of the 10 s total
+        CHECK_EQ(a[0].vtune->cpi_rate.value_or(-1), 0.7);  // (1*1 + 0.5*3 + 1*1) / 5
+    }
+    CHECK(a[1].vtune && a[1].vtune->cpu_time_sec == 0.5 && !a[1].vtune->cpi_rate);
+    CHECK(!a[2].vtune.has_value());
+    CHECK(files["lib/b.cpp"].remarks[0].vtune && files["lib/b.cpp"].remarks[0].vtune->cpu_time_sec == 2.0);
+    CHECK(!files["other/b.cpp"].remarks[0].vtune.has_value());
 }
 
 }  // namespace
