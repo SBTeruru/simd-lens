@@ -25,6 +25,18 @@ export function splitMessages(r: RemarkEntry): { vectorized: string[]; missed: s
 }
 
 /**
+ * Heading over one group of a partial entry's messages: "Missed instances (2)".
+ * Messages are deduplicated and one instance can give several, so when the
+ * counts differ the heading says how many messages follow:
+ * "Missed instances (2) — 3 messages".
+ */
+export function instancesHeading(kind: 'Vectorized' | 'Missed', instances: number, messages: number): string {
+  const heading = `${kind} instances (${instances})`;
+  if (messages === instances) return heading;
+  return `${heading} — ${messages} message${messages === 1 ? '' : 's'}`;
+}
+
+/**
  * "CPU Time: 2.10s (56.9%) | CPI: 1.15" for VTune, "CPU: 49.1% · 4,910 samples (perf)" for perf.
  * Loop time from VTune's loop tree reads "(12.7% incl. callees)".
  */

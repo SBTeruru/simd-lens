@@ -15,7 +15,7 @@ import {
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
-import { diagnosticMessage, primaryReason, profileLine, splitMessages } from '../messages';
+import { diagnosticMessage, instancesHeading, primaryReason, profileLine, splitMessages } from '../messages';
 
 test('diagnosticMessage marks hot loops in the text', () => {
   const reason = 'loop not vectorized: cannot identify array bounds';
@@ -80,6 +80,12 @@ test('splitMessages separates the instances of a partial entry', () => {
     vectorized: ['vectorized loop (vectorization width: 8, interleaved count: 4)'],
     missed: ['loop not vectorized', 'loop not vectorized: call instruction cannot be vectorized'],
   });
+});
+
+test('instancesHeading adds the message count only when it differs', () => {
+  assert.equal(instancesHeading('Vectorized', 2, 1), 'Vectorized instances (2) — 1 message');
+  assert.equal(instancesHeading('Missed', 2, 3), 'Missed instances (2) — 3 messages');
+  assert.equal(instancesHeading('Missed', 1, 1), 'Missed instances (1)');
 });
 
 test('primaryReason prefers the specific failure, first line only', () => {

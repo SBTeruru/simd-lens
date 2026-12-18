@@ -478,7 +478,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
   * VTune: `CPU Time: 2.10s (56.9%) | CPI: 1.15 · Loop: lines 87–95`
   * 呼び出し先を含む時間（§5.4.1 / §5.4.2、`includes_callees: true`）: `CPU Time: 0.05s (12.8% incl. callees) · Loop: lines 52–54`、perf では `CPU: 18.0% incl. callees · 70 samples (perf) · Loop: lines 52–54`
   * perf: `CPU: 49.1% · 4,910 samples (perf) · Loop: lines 87–95`
-* **コンパイラ解析理由**: 箇条書きで原因とヒントを表示。`partial` では「Vectorized instances」「Missed instances」の見出しで成功側と失敗側のメッセージを分ける（成功メッセージ `vectorized loop (...)` / `SLP vectorized ...` の文面で判別する）。
+* **コンパイラ解析理由**: 箇条書きで原因とヒントを表示。`partial` では「Vectorized instances」「Missed instances」の見出しで成功側と失敗側のメッセージを分ける（成功メッセージ `vectorized loop (...)` / `SLP vectorized ...` の文面で判別する）。見出しの括弧内はインスタンス数。メッセージは重複排除され、1インスタンスが複数のメッセージを出すこともあるため、件数がインスタンス数と異なるときは `Missed instances (2) — 3 messages` のようにメッセージ数を添える。
 * **古いデータの警告**（ハッシュ不一致時）: 「ソースがビルド後に変更されています。再ビルドしてください」
 
 ### 6.4 ステータスバー

@@ -5,7 +5,7 @@ import type { ReportStore } from './model';
 import type { RemarkEntry } from './schema';
 import { readSettings } from './settings';
 import { severityOf } from './severity';
-import { profileLine, splitMessages } from './messages';
+import { instancesHeading, profileLine, splitMessages } from './messages';
 
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|<>~]/g, '\\$&').replace(/\r?\n/g, '  \n  ');
@@ -70,9 +70,9 @@ export class SimdLensHoverProvider implements vscode.HoverProvider {
       if (r.status === 'partial') {
         // Tell which reasons belong to the instances that failed.
         const { vectorized, missed } = splitMessages(r);
-        md.appendMarkdown(`*Vectorized instances (${r.instances.vectorized})*\n\n`);
+        md.appendMarkdown(`*${instancesHeading('Vectorized', r.instances.vectorized, vectorized.length)}*\n\n`);
         list(vectorized);
-        md.appendMarkdown(`\n*Missed instances (${r.instances.missed})*\n\n`);
+        md.appendMarkdown(`\n*${instancesHeading('Missed', r.instances.missed, missed.length)}*\n\n`);
         list(missed);
       } else {
         list(r.messages);
