@@ -74,6 +74,10 @@ jobs:
             const loops = remarks.filter((r) => r.pass === "loop-vectorize");
             const count = (s) => loops.filter((r) => r.status === s).length;
             console.log(`version ${j.version}: ${loops.length} loops, ${count("vectorized")} vectorized, ${count("missed")} missed, ${count("partial")} partial`);
+            // One line per loop, so that differences between compilers show which loop changed.
+            for (const r of loops) {
+              console.log(`  ${r.line}-${r.end_line} ${r.status}: ${(r.messages ?? []).join(" | ")}`);
+            }
             if (j.version !== 2 || count("vectorized") === 0 || count("missed") === 0 || loops.some((r) => r.end_line == null)) {
               console.error(JSON.stringify(j, null, 2));
               process.exit(1);

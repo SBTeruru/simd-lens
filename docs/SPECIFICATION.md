@@ -528,7 +528,7 @@ simd-lens-cli \
 * **Milestone 2 (VTune 連携・ヒートマップ化)**
   * `simd-lens-cli`: VTune `hotspots.csv` パーサー、ループ行範囲の字句走査（§5.4）と範囲合算による結合の実装。
   * `simd-lens-ext`: `critical`（赤ハイライト）表示、`hideColdWarnings` 設定、Problemsパネル連携の実装。
-  * 残作業: 実機の VTune CSV で列名・単位・`Source File` の形式を確認する（§4.2 未検証事項）。
+  * 実機の VTune 2025.8 の CSV で列名・単位・`Source File` の形式を確認済み（§4.2.1）。
 * **Milestone 3 (実践機能拡張)**
   * ステータスバーへの「プロジェクト全体のSIMD化率 / ホットスポット解消率」表示（§6.4）。
   * Linux `perf report` 出力のインポート対応（§4.2.2）。JSON スキーマを version 2 に更新（§4.3）。
