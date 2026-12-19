@@ -16,7 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: windows-2025
+            target: win32-x64
     steps:
       # This repository uses SHA-256 object IDs, which actions/checkout cannot
       # fetch (it initializes a SHA-1 repository), so check out with git.
@@ -95,8 +99,48 @@ jobs:
             build/simd-lens.json
           if-no-files-found: warn
 
+      # The simd-lens-cli bundled in the extension: Release, no -march, and a
+      # static runtime, so that it runs without the VC++ redistributable on
+      # Windows and on any x86-64 Linux distribution.
+      - name: Build the bundled CLI
+        shell: bash
+        run: |
+          args=(-S . -B build-dist -G Ninja "-DCMAKE_CXX_COMPILER=$CXX_COMPILER" -DCMAKE_BUILD_TYPE=Release
+                -DSIMD_LENS_BUILD_SAMPLES=OFF -DSIMD_LENS_BUILD_TESTS=OFF)
+          if [ "$RUNNER_OS" = Windows ]; then
+            args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+            exe=simd-lens-cli.exe
+          else
+            args+=("-DCMAKE_EXE_LINKER_FLAGS=-static -s")
+            exe=simd-lens-cli
+          fi
+          cmake "${args[@]}"
+          cmake --build build-dist --target simd-lens-cli
+          mkdir -p "dist/${{ matrix.target }}"
+          cp "build-dist/$exe" "dist/${{ matrix.target }}/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            llvm-objdump -p "build-dist/$exe" | grep 'DLL Name' || true
+          else
+            file "build-dist/$exe"
+          fi
+          # It must give the same result as the CLI built above.
+          "./dist/${{ matrix.target }}/$exe" --workspace . --build-dir build --output dist-check.json
+          node -e '
+            const strip = (f) => { const j = require(f); delete j.generated_at; return JSON.stringify(j); };
+            if (strip("./build/simd-lens.json") !== strip("./dist-check.json")) {
+              console.error("the bundled CLI wrote a different simd-lens.json");
+              process.exit(1);
+            }'
+      - name: Upload the bundled CLI
+        uses: actions/upload-artifact@v6
+        with:
+          name: simd-lens-cli-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
   extension:
     name: Extension
+    needs: cli
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -123,7 +167,20 @@ jobs:
           cache-dependency-path: extension/package-lock.json
       - run: npm ci
       - run: npm test
+      # bin/<platform>/simd-lens-cli[.exe] from the CLI jobs.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: simd-lens-cli-*
+          path: extension/bin
+          merge-multiple: true
+      - name: Check the bundled CLIs
+        run: |
+          chmod +x bin/linux-x64/simd-lens-cli
+          bin/linux-x64/simd-lens-cli --version
+          test -s bin/win32-x64/simd-lens-cli.exe
       - run: npm run package
+      - name: List the package
+        run: unzip -l *.vsix
       - uses: actions/upload-artifact@v6
         with:
           name: simd-lens-vsix

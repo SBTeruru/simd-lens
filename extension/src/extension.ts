@@ -8,6 +8,7 @@ import { primaryReason, profileLine } from './messages';
 import { ProblemsReporter } from './problems';
 import { StatusIndicator } from './status';
 import { readSettings } from './settings';
+import { CliRunner } from './runner';
 import { compareSeverity, severityOf, type Severity } from './severity';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -16,6 +17,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const decorator = new Decorator(context.extensionUri, store);
   const problems = new ProblemsReporter(store);
   const status = new StatusIndicator(store);
+  const runner = new CliRunner(context, log);
   const updateStatus = () => status.update();
 
   const refreshFor = (uri: vscode.Uri | undefined) => {
@@ -31,6 +33,7 @@ export function activate(context: vscode.ExtensionContext): void {
     decorator,
     problems,
     status,
+    runner,
     store.onDidChange((uri) => {
       refreshFor(uri);
       problems.schedule(uri);
@@ -61,6 +64,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand('simdLens.showHotspots', () => showHotspots(store)),
+    vscode.commands.registerCommand('simdLens.runCli', async () => {
+      if (await runner.runAll()) await store.reloadAll();
+    }),
   );
 }
 

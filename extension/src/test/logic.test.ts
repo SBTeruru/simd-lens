@@ -15,6 +15,8 @@ import {
 import { shiftLines, sourceHash, type LineChange } from '../tracking';
 import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
+import { bundledTarget, cliArgs, exeName, expandFolderPath, isRecordFile, outputOutdated } from '../cli';
+import * as nodePath from 'node:path';
 import { diagnosticMessage, instancesHeading, primaryReason, profileLine, splitMessages } from '../messages';
 
 test('diagnosticMessage marks hot loops in the text', () => {
@@ -288,4 +290,42 @@ test('paths mirror the CLI normalizer', () => {
   assert.equal(resolveKey('src/a.cpp', 'C:/repo/', true), 'C:/repo/src/a.cpp');
   assert.equal(lookupKey('C:/Repo/A.cpp', true), 'c:/repo/a.cpp');
   assert.equal(lookupKey('/Repo/A.cpp', false), '/Repo/A.cpp');
+});
+
+test('bundled CLI exists for Windows x64 and Linux x64 only', () => {
+  assert.equal(bundledTarget('win32', 'x64'), 'win32-x64');
+  assert.equal(bundledTarget('linux', 'x64'), 'linux-x64');
+  assert.equal(bundledTarget('linux', 'arm64'), undefined);
+  assert.equal(bundledTarget('darwin', 'x64'), undefined);
+  assert.equal(exeName('win32'), 'simd-lens-cli.exe');
+  assert.equal(exeName('linux'), 'simd-lens-cli');
+});
+
+test('expandFolderPath expands ${workspaceFolder} and resolves relative paths', () => {
+  const root = nodePath.resolve('/repo');
+  assert.equal(expandFolderPath('${workspaceFolder}/build', root), nodePath.join(root, 'build'));
+  assert.equal(expandFolderPath('out/hot.csv', root), nodePath.join(root, 'out', 'hot.csv'));
+  assert.equal(expandFolderPath('  ', root), '');
+  const abs = nodePath.resolve('/elsewhere/b');
+  assert.equal(expandFolderPath(abs, root), abs);
+});
+
+test('cliArgs passes only the profiles that are set', () => {
+  assert.deepEqual(cliArgs({ workspace: 'W', buildDir: 'B', output: 'O' }), [
+    '--workspace', 'W', '--build-dir', 'B', '--output', 'O', '--clean-yaml',
+  ]);
+  assert.deepEqual(cliArgs({ workspace: 'W', buildDir: 'B', output: 'O', vtuneCsv: 'h.csv', perfScript: '' }).slice(7), [
+    '--vtune-csv', 'h.csv',
+  ]);
+});
+
+test('record files and outdated output', () => {
+  assert.ok(isRecordFile('CMakeFiles/a.dir/a.cpp.opt.yaml'));
+  assert.ok(isRecordFile('a.cpp.obj.optrpt'));
+  assert.ok(!isRecordFile('simd-lens.json'));
+  assert.ok(!isRecordFile('a.yaml'));
+  assert.equal(outputOutdated(undefined, undefined), false);
+  assert.equal(outputOutdated(undefined, 5), true);
+  assert.equal(outputOutdated(10, 5), false);
+  assert.equal(outputOutdated(10, 11), true);
 });

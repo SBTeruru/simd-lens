@@ -1,5 +1,11 @@
 {
   // samples/ is opened on its own in the Extension Development Host (F5);
-  // the CMake build writes the report to the repository's build/ directory.
-  "simdLens.jsonPath": "${workspaceFolder}/../build/simd-lens.json"
+  // the CMake build writes the records to the repository's build/ directory.
+  "simdLens.buildDirectory": "${workspaceFolder}/../build",
+  // The extension runs simd-lens-cli after each build and writes its own
+  // report, because the repository's simd-lens-json target (used by CI)
+  // writes build/simd-lens.json without a profile.
+  "simdLens.jsonPath": "${workspaceFolder}/../build/simd-lens-ext.json",
+  // Made-up numbers (not measured), so that the hot (red) markers show up.
+  "simdLens.vtuneCsv": "${workspaceFolder}/hotspots.synthetic.csv"
 }

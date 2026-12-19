@@ -50,7 +50,7 @@
 
 ```text
 simd-lens/
-├── .github/workflows/ci.yml    # CI: CLI（Ubuntu / Windows, Clang）・拡張のテストと .vsix 作成
+├── .github/workflows/ci.yml    # CI: CLI（Ubuntu / Windows, Clang）・同梱用 CLI・拡張のテストと .vsix 作成
 ├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
 ├── CMakePresets.json           # Clang / icx / icpx 向けプリセット
 ├── cmake/simd-lens-records.cmake # 利用側プロジェクトにレコード出力を足すモジュール（§5.6）
@@ -74,7 +74,8 @@ simd-lens/
 ├── extension/                  # VS Code 拡張機能
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── media/                  # ガターアイコン (SVG)
+│   ├── media/                  # ガターアイコン (SVG)・拡張のアイコン
+│   ├── bin/                    # 同梱する simd-lens-cli（CI が作る。git 管理外。§6.5）
 │   └── src/
 │       ├── extension.ts        # エントリポイント・コマンド・ステータスバー
 │       ├── model.ts            # JSON読込・Watcher管理・ハッシュ照合・行番号追従
@@ -85,6 +86,8 @@ simd-lens/
 │       ├── messages.ts         # 理由の選択・メッセージ分類・プロファイル表示文字列 (vscode 非依存)
 │       ├── anchor.ts           # ホバー・診断の位置 (ループキーワード) (vscode 非依存)
 │       ├── settings.ts         # 設定値の読み出し
+│       ├── runner.ts           # ビルド後の simd-lens-cli 自動実行（§6.5）
+│       ├── cli.ts              # CLI の場所・引数の組み立て (vscode 非依存)
 │       ├── schema.ts           # JSONスキーマ型・検証 (vscode 非依存)
 │       ├── severity.ts         # severity 判定・サマリー集計 (vscode 非依存)
 │       ├── paths.ts            # パス正規化 (vscode 非依存)
@@ -466,11 +469,16 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * `simdLens.problemsSeverity`: Problems パネルへの報告方法（§6.2.1）。`"information"`（デフォルト）/ `"warning"` / `"off"`
 * `simdLens.problemsScope`: Problems パネルに出すエントリの範囲（§6.2.1）。`"hotAndOpenFiles"`（デフォルト）/ `"all"` / `"hot"`
 * `simdLens.enabled`: マーキング表示のON/OFFトグル（デフォルト: `true`）
+* `simdLens.autoRun`: ビルドがレコードを書いたら `simd-lens-cli` を実行する（§6.5、デフォルト: `true`）
+* `simdLens.buildDirectory`: レコードを探すビルドディレクトリ（デフォルト: `${workspaceFolder}/build`）
+* `simdLens.cliPath`: `simd-lens-cli` のパス（デフォルト: 空＝同梱のバイナリ、無ければ `PATH`）。ワークスペースの設定で任意の実行ファイルを指定させないため、スコープは `machine`（ユーザー設定のみ）。
+* `simdLens.vtuneCsv` / `simdLens.vtuneLoops` / `simdLens.perfReport` / `simdLens.perfScript`: 自動実行で CLI に渡すプロファイル（§7 の同名オプション。デフォルト: 空）
 
 ### 6.2 コマンド (`contributes.commands`)
 * `simdLens.toggle`: マーカー表示の切り替え
 * `simdLens.refresh`: `simd-lens.json` の強制再読み込み
 * `simdLens.showHotspots`: 検出された `critical` / `warning` 箇所を、`critical` → CPU時間の降順でクイックピック一覧に表示してジャンプ
+* `simdLens.runCli`: 全ワークスペースフォルダーで `simd-lens-cli` を今すぐ実行する（§6.5。`autoRun` が `false` でも実行する）
 
 ### 6.2.1 問題（Problems）パネル
 表示中の `critical` / `warning` エントリを診断として常時出力する（`source: simd-lens`、`code`: pass 名）。
@@ -508,6 +516,21 @@ JSON が読み込まれていて `simdLens.enabled` が `true` のとき、ス�
 * アクティブなファイルが古い（§5.5）場合はアイコンを警告に変え、ツールチップで再ビルドを促す。
 * 表示・非表示の設定（`hideColdWarnings`, `showSlpMissed`）には影響されない（プロジェクト全体の実績値を示すため）。
 
+### 6.5 CLI の同梱と自動実行
+利用者が CLI をビルドし、ビルドに組み込む手間を無くすため、拡張に CLI を同梱し、拡張がビルド後に実行する。
+* **同梱**: `.vsix` は1つで、`bin/win32-x64/simd-lens-cli.exe` と `bin/linux-x64/simd-lens-cli` の両方を含む（プラットフォーム別の `.vsix` にすると、公開のたびに複数のファイルをアップロードする必要があるため）。CI の CLI ジョブが Release・`-march` なしでビルドする。
+  * Windows: `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`（静的 CRT）。依存 DLL は `KERNEL32.dll` のみで、VC++ 再頒布可能パッケージが無い環境でも動く（約 0.9 MB）。
+  * Linux: `-static -s`（完全な静的リンク）。どの x86-64 ディストリビューションでも glibc のバージョンに関係なく動く（約 3.5 MB）。
+  * CI は同梱用の CLI でサンプルを処理し、通常ビルドの CLI と同じ `simd-lens.json`（`generated_at` を除く）になることを確かめる。
+  * `.vsix` は実行ビットを保持しないため、Linux では実行前に `chmod 755` する。
+* **CLI の選択**: `simdLens.cliPath` → 同梱のバイナリ（Windows x64 / Linux x64）→ 開発時（F5）はリポジトリの `build/` の CLI → `PATH` 上の `simd-lens-cli`。見つからなければ設定を開くボタン付きの警告を1回出す。
+* **起動**: `child_process.execFile` で直接起動する（シェル・cmd.exe を介さない）。引数は `--workspace <フォルダー> --build-dir <simdLens.buildDirectory> --output <simdLens.jsonPath> --clean-yaml` と、設定されたプロファイル。出力は「SIMD Lens」出力チャネルに書き、実行中はステータスバーに進捗を出す。
+* **実行のきっかけ**（`simdLens.autoRun` が `true` のフォルダー）:
+  * `simdLens.buildDirectory` 以下の `*.opt.yaml` / `*.optrpt` の作成・変更。最後の変更から 1.5 秒待ってから実行し、ビルド中の連続した書き込みをまとめる。削除（`--clean-yaml` 自身が消すものを含む）では実行しない。
+  * 実行中に変更があれば、終了後にもう一度実行する。
+  * 起動時に、`simd-lens.json` が無いか、どのレコードよりも古ければ実行する（VS Code を閉じている間のビルド）。
+* ビルド（CMake のカスタムコマンド、§7）でも CLI を実行している場合は、両方が同じ `simd-lens.json` を書くため `simdLens.autoRun` を `false` にする。
+
 ---
 
 ## 7. CLI インターフェース仕様
@@ -528,6 +551,7 @@ simd-lens-cli \
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
 * `--clean-yaml`: 古い `.opt.yaml` / `.optrpt` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
+* VS Code では拡張が CLI を自動で実行する（§6.5）ため、以下の組み込みは不要。VS Code 以外（CI など）で `simd-lens.json` を作る場合や、プロファイルの指定をビルドに含めたい場合に使う。
 * CMake のカスタムコマンドとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される。`simd-lens.json` を出力とし、レコードを出す全ターゲットを `DEPENDS` に並べる（**差分更新**）。
   ```cmake
   # add_executable / add_library の後。実行ファイルとライブラリだけを DEPENDS に並べる。
@@ -562,3 +586,6 @@ simd-lens-cli \
 * **Milestone 4 (呼び出し先を含むループ時間)**
   * VTune の top-down レポート（`-loop-mode=loop-and-function`）のループ Total を `--vtune-loops` で入力し、`loop-vectorize` のエントリに呼び出し先を含む時間を付ける（§4.2.3、§5.4.1）。`profile.includes_callees` を追加し、ホバーに `incl. callees` と表示する。
   * perf では `perf record --call-graph dwarf` のサンプルを `perf script` で書き出して `--perf-script` で入力し、スタック中のフレームがループ範囲に入るサンプルを数える（§4.2.4、§5.4.2）。
+* **Milestone 5 (導入の簡略化)**
+  * `-g` を不要にし、Windows の PDB は `cmake/simd-lens-records.cmake` が足す（§4.1、§4.2.1、§5.6）。
+  * CLI を拡張に同梱し、ビルド後に拡張が自動で実行する（§6.5）。

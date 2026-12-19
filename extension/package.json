@@ -49,6 +49,48 @@
           "scope": "resource",
           "markdownDescription": "Path of the `simd-lens.json` written by `simd-lens-cli`. `${workspaceFolder}` is supported."
         },
+        "simdLens.autoRun": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Run `simd-lens-cli` when a build writes optimization records (`*.opt.yaml`, `*.optrpt`) under `#simdLens.buildDirectory#`, and at startup when `simd-lens.json` is older than them. Turn this off if your build already runs `simd-lens-cli`."
+        },
+        "simdLens.buildDirectory": {
+          "type": "string",
+          "default": "${workspaceFolder}/build",
+          "scope": "resource",
+          "markdownDescription": "Build directory searched for optimization records. `${workspaceFolder}` is supported."
+        },
+        "simdLens.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Path of `simd-lens-cli`. Empty: the binary bundled for Windows x64 and Linux x64, or `simd-lens-cli` on `PATH` elsewhere."
+        },
+        "simdLens.vtuneCsv": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "VTune hotspots CSV (`-group-by=source-line`) passed to `simd-lens-cli` as `--vtune-csv`. `${workspaceFolder}` is supported."
+        },
+        "simdLens.vtuneLoops": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "VTune top-down loop CSV passed as `--vtune-loops`, so that a loop includes the time of the functions it calls."
+        },
+        "simdLens.perfReport": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "`perf report --sort srcline` output passed as `--perf-report`."
+        },
+        "simdLens.perfScript": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "`perf script -F ip,sym,srcline` output (with call stacks) passed as `--perf-script`, in place of `#simdLens.perfReport#`."
+        },
         "simdLens.hotspotThresholdPercent": {
           "type": "number",
           "default": 5,
@@ -104,6 +146,11 @@
       {
         "command": "simdLens.refresh",
         "title": "Reload simd-lens.json",
+        "category": "SIMD Lens"
+      },
+      {
+        "command": "simdLens.runCli",
+        "title": "Run simd-lens-cli",
         "category": "SIMD Lens"
       },
       {
