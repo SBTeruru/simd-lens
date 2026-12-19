@@ -2,7 +2,7 @@
   "name": "simd-lens",
   "displayName": "SIMD Lens",
   "description": "Shows which loops the compiler vectorized, and which hot loops it did not, right in the editor.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "sbteruru",
   "license": "MIT",
   "icon": "media/icon.png",
