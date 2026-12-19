@@ -1,6 +1,7 @@
 // Dependency-free unit tests for simd_lens_core. Run via CTest.
 #include <cstdio>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -419,6 +420,28 @@ TEST(path_relative_to) {
     CHECK(!path::relative_to("/w/repo2/x.cpp", "/w/repo", false));
     CHECK_EQ(path::relative_to("/w/repo/x.cpp", "/w/repo/", false).value_or("-"), std::string("x.cpp"));
     CHECK_EQ(path::relative_to("/x.cpp", "/", false).value_or("-"), std::string("x.cpp"));
+}
+
+// Clang 23 writes DebugLoc paths relative to the common ancestor of the
+// compile directory and the source: "src/a.cpp" for <dir>/build and <dir>/src.
+TEST(path_resolver_sibling_build_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) / "simd-lens-test-sibling";
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "src" / "sub", ec);
+    fs::create_directories(root / "build" / "CMakeFiles", ec);
+    CHECK(std::ofstream(root / "src" / "sub" / "a.cpp").good());
+
+    PathResolver resolver(path::from_fs(root / "src"), path::from_fs(root / "build"));
+    const std::string yaml_dir = path::from_fs(root / "build" / "CMakeFiles");
+    CHECK_EQ(resolver.workspace_key(resolver.resolve("src/sub/a.cpp", yaml_dir)).value_or("-"),
+             std::string("sub/a.cpp"));
+    // The in-source form (relative to the workspace) still resolves.
+    CHECK_EQ(resolver.workspace_key(resolver.resolve("sub/a.cpp", yaml_dir)).value_or("-"),
+             std::string("sub/a.cpp"));
+    CHECK(!resolver.workspace_key(resolver.resolve("src/sub/missing.cpp", yaml_dir)));
+    fs::remove_all(root, ec);
 }
 
 TEST(hash_fnv1a32) {

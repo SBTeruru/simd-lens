@@ -151,9 +151,21 @@ const std::string& PathResolver::resolve(std::string_view file, std::string_view
 
     std::string p = path::to_host_form(file, windows_host_);
     if (!path::is_absolute(p)) {
+        std::vector<std::string> bases = {build_dir_, workspace_, std::string(yaml_dir)};
+        // Clang 23 writes the file relative to the nearest common ancestor of
+        // the compile directory and the source: "src/x.cpp" for a build in
+        // <dir>/build and a source in <dir>/src. The compile directory is the
+        // build directory or below it, so that ancestor is one of the build
+        // directory's ancestors. The root is left out: there Clang writes the
+        // absolute path.
+        for (std::string dir = build_dir_;;) {
+            std::string up = path::join(dir, "..");
+            if (up == dir || up == "/" || (up.size() == 3 && up[1] == ':')) break;
+            bases.push_back(up);
+            dir = std::move(up);
+        }
         std::string chosen;
-        for (const std::string_view base : {std::string_view(build_dir_),
-                                            std::string_view(workspace_), yaml_dir}) {
+        for (const std::string& base : bases) {
             std::string candidate = path::join(base, p);
             std::error_code ec;
             if (std::filesystem::exists(path::to_fs(candidate), ec)) {
