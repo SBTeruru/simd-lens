@@ -83,6 +83,18 @@ jobs:
               process.exit(1);
             }'
 
+      # The sample's raw records, to see which remark each compiler attached to
+      # which line when the loop list above differs between runners.
+      - name: Upload the sample's records
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sample-records-${{ matrix.os }}
+          path: |
+            build/CMakeFiles/vector_bench.dir/**/*.opt.yaml
+            build/simd-lens.json
+          if-no-files-found: warn
+
   extension:
     name: Extension
     runs-on: ubuntu-24.04
