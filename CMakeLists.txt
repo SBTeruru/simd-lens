@@ -68,11 +68,13 @@ if(SIMD_LENS_BUILD_SAMPLES)
   endif()
 
   add_executable(vector_bench samples/vector_bench.cpp)
+  # icx on Windows writes the records to the working directory, and icpx names
+  # its report after the source (vector_bench.optrpt). Name them next to the
+  # object instead, where simd-lens-cli --clean-yaml looks for the sibling
+  # object (§5.6): vector_bench.cpp.optrpt pairs with vector_bench.cpp.o(bj).
+  set(_records "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/vector_bench.dir/samples/vector_bench.cpp")
   if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    # icx on Windows (MSVC-style driver). It writes the records to the
-    # working directory, so name them next to the object, where
-    # simd-lens-cli --clean-yaml looks for the sibling object (§5.6).
-    set(_records "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/vector_bench.dir/samples/vector_bench.cpp")
+    # icx on Windows (MSVC-style driver).
     target_compile_options(vector_bench PRIVATE
       /O3 /QxHost -gline-tables-only
       "/clang:-foptimization-record-file=${_records}.opt.yaml")
@@ -86,7 +88,7 @@ if(SIMD_LENS_BUILD_SAMPLES)
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
       target_compile_options(vector_bench PRIVATE /Qopt-report:3 "/Qopt-report-file:${_records}.optrpt")
     else()
-      target_compile_options(vector_bench PRIVATE -qopt-report=3)
+      target_compile_options(vector_bench PRIVATE -qopt-report=3 "-qopt-report-file=${_records}.optrpt")
     endif()
   endif()
   # Keep line tables at link time too: on Windows this makes lld-link write

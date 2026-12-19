@@ -52,7 +52,7 @@
 simd-lens/
 ├── .github/workflows/ci.yml    # CI: CLI（Ubuntu / Windows, Clang）・拡張のテストと .vsix 作成
 ├── CMakeLists.txt              # CLIビルド定義 (C++23, Ninja)
-├── CMakePresets.json           # Clang / icx 向けプリセット
+├── CMakePresets.json           # Clang / icx / icpx 向けプリセット
 ├── cmake/simd-lens-records.cmake # 利用側プロジェクトにレコード出力を足すモジュール（§5.6）
 ├── cli/                        # C++23 解析エンジン
 │   ├── include/simd_lens/
@@ -140,7 +140,7 @@ simd-lens/
     * 要素内のネストした `DebugLoc` はメッセージ連結の対象外。
 * **スカラー表記**: プレーン、シングルクォート（`''` でエスケープ）、ダブルクォート（`\n` 等のエスケープ）に対応する。
 
-#### 4.1.1 Intel icx / icpx（oneAPI 2026.2 で検証済み）
+#### 4.1.1 Intel icx / icpx（oneAPI 2026.2 で検証済み。Windows の icx と Linux の icpx）
 icx/icpx は `-O3` でループ最適化・ベクトル化に Intel 独自の実装を使うため、**`*.opt.yaml` に `loop-vectorize` のリマークが一切出ない**。YAML に出るのは SLP の `intel-slp-vectorizer` のみで、ループのベクトル化結果はテキストの最適化レポート `*.optrpt`（`-qopt-report=3`、Windows の icx では `/Qopt-report:3`）にだけ出力される。CLI は両方を読む。
 * **`intel-slp-vectorizer`**（YAML）: `slp-vectorizer` として扱う（出力の `pass` も `slp-vectorizer` に正規化）。メッセージ形式は LLVM の SLP と同等（`Stores SLP vectorized with cost -12 ...`）。
 * **`*.optrpt`**（テキスト）: 次の構造を読む。
@@ -166,9 +166,9 @@ icx/icpx は `-O3` でループ最適化・ベクトル化に Intel 独自の実
   * リマーク中の `[ <file> (<line>, <col>) ]` は、ループと同じファイルなら `line 19`、別ファイルなら `h.hpp:5` に短縮する。
   * ベクトル化の判定がないループ（判定リマークを持たないもの）は出力しない。
   * `pass` は `loop-vectorize` として出力する（拡張の SLP/ループの区別は `pass` で行うため）。
-* **出力先**: Windows の icx（MSVC 互換ドライバ）は `/Fo` を指定してもレコード・レポートを **カレントディレクトリに `<ソース名>.opt.yaml` / `<ソース名>.optrpt`** として書く。同名ソースの衝突と §5.6 の掃除（隣接オブジェクトの判定）のため、`/clang:-foptimization-record-file=<obj>.opt.yaml` と `/Qopt-report-file:<obj>.optrpt` で **オブジェクトの隣** に出力させる（sample の CMakeLists.txt 参照）。
-* **CMake**: Windows では CMake が `icpx` に MSVC 形式のフラグを渡して構成に失敗するため、`icx` を使う（プリセット `icx`）。oneAPI の `setvars.bat` が使えない環境では、`vcvars64.bat` の後に `compiler\latest\bin` を `PATH`、`compiler\latest\lib` を `LIB` に追加すればよい。
-* **検証結果（`samples/vector_bench.cpp`）**: Clang と同じ10エントリが得られ、`partial`（`accumulate<float>` 成功・`accumulate<Opaque>` 失敗）も一致する。違いは `find_first_above`（26行目、早期脱出ループ）で、Clang は missed、icx は vector length 32 で vectorized になる。
+* **出力先**: Windows の icx（MSVC 互換ドライバ）は `/Fo` を指定してもレコード・レポートを **カレントディレクトリに `<ソース名>.opt.yaml` / `<ソース名>.optrpt`** として書く。同名ソースの衝突と §5.6 の掃除（隣接オブジェクトの判定）のため、`/clang:-foptimization-record-file=<obj>.opt.yaml` と `/Qopt-report-file:<obj>.optrpt` で **オブジェクトの隣** に出力させる（sample の CMakeLists.txt 参照）。Linux の icpx はレコードをオブジェクトの隣に書くが、`-qopt-report-file` を指定しないとレポートをソース名で `<ソース名から拡張子を除いた名前>.optrpt`（`vector_bench.optrpt`）と書き、§5.6 の対応オブジェクトが見つからない。そのため `-qopt-report-file=<obj>.optrpt` を指定する。
+* **CMake**: Windows では CMake が `icpx` に MSVC 形式のフラグを渡して構成に失敗するため、`icx` を使う（プリセット `icx`）。oneAPI の `setvars.bat` が使えない環境では、`vcvars64.bat` の後に `compiler\latest\bin` を `PATH`、`compiler\latest\lib` を `LIB` に追加すればよい。Linux では `icpx` を使う（プリセット `icpx`。`source /opt/intel/oneapi/setvars.sh` の後）。Linux の `icx` は C 用ドライバで C++ 標準ライブラリをリンクしないため、リンクが `__gxx_personality_v0` の未定義で失敗する。
+* **検証結果（`samples/vector_bench.cpp`）**: Clang と同じ10エントリが得られ、`partial`（`accumulate<float>` 成功・`accumulate<Opaque>` 失敗）も一致する。違いは `find_first_above`（26行目、早期脱出ループ）で、Clang は missed、icx は vector length 32 で vectorized になる。Linux の icpx 2026.2.1（WSL の Arch Linux）でも、10エントリすべてが Windows の icx と同じだった。
 
 ### 4.2 入力データ2: プロファイル（オプション）
 VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力できる（両方の同時指定は入力エラー）。どちらも「ソースファイル × 行」ごとの重みの表に変換され（`profile.hpp`）、§5.4 の同じロジックで結合される。
@@ -429,10 +429,10 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * **`cmake/simd-lens-records.cmake`**: 利用側プロジェクトを編集せずに `-DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake` で読み込めるモジュール。コンパイル規則（`CMAKE_<LANG>_COMPILE_OBJECT`）に追記して、レコードをオブジェクトの隣に出力させる。
   * Clang（GNU 形式）: `-fsave-optimization-record=yaml`（Clang はもともとオブジェクト名に合わせて出力する）。
   * icx / clang-cl（MSVC 形式）: `/clang:-foptimization-record-file=<OBJECT>.opt.yaml`。icx は加えて `/Qopt-report:3 /Qopt-report-file:<OBJECT>.optrpt`。
-  * icpx（GNU 形式）: 同様の `-foptimization-record-file` / `-qopt-report=3 -qopt-report-file`（Linux では未検証）。
+  * icpx（GNU 形式）: 同様の `-foptimization-record-file` / `-qopt-report=3 -qopt-report-file`。
   * `CMAKE_PROJECT_INCLUDE` は FetchContent 等の入れ子の `project()` でも読まれるため、規則に既に追記済みなら何もしない。
   * 最適化レベル・`-march`・`-gline-tables-only` はプロジェクト側の指定に任せる。
-  * 検証: TeruruLibrary を icx でビルドし、65 個の `.optrpt` がすべて `<オブジェクト>.optrpt` として出力され、`--clean-yaml` で「不明」0件・出力は従来と同一（957 エントリ）。オブジェクトだけを新しくすると、その翻訳単位のレコード2つだけが削除された。
+  * 検証: TeruruLibrary を icx でビルドし、65 個の `.optrpt` がすべて `<オブジェクト>.optrpt` として出力され、`--clean-yaml` で「不明」0件・出力は従来と同一（957 エントリ）。オブジェクトだけを新しくすると、その翻訳単位のレコード2つだけが削除された。Linux の icpx 2026.2.1 でも、このリポジトリ（13 翻訳単位）の 26 個のレコードがすべて `<オブジェクト>.opt.yaml` / `<オブジェクト>.optrpt` として出力され、オブジェクトだけを新しくするとその翻訳単位のレコード2つだけが削除された。
 
 最新のレコードは削除しない（インクリメンタルビルドでは再コンパイルされない翻訳単位のレコードが再生成されないため）。
 

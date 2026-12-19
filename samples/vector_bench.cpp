@@ -1,6 +1,6 @@
-// Sample workload for simd-lens. Each kernel exercises a different
-// vectorizer outcome; build it with the "clang" or "icpx" preset and open
-// this file in VS Code with the simd-lens extension.
+// Sample workload for simd-lens. Each kernel exercises a different vectorizer
+// outcome; build it with the "clang", "icx" (Windows) or "icpx" (Linux) preset
+// and open this file in VS Code with the simd-lens extension.
 #include <chrono>
 #include <cstddef>
 #include <cstdio>

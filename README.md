@@ -21,7 +21,9 @@ npm test
 
 With Intel oneAPI on Windows, use the `icx` preset (CMake cannot drive `icpx` there). Run it from a
 shell with the Visual Studio environment (`vcvars64.bat`) and with oneAPI's `compiler\latest\bin` on
-`PATH` and `compiler\latest\lib` on `LIB`, or after oneAPI's `setvars.bat`.
+`PATH` and `compiler\latest\lib` on `LIB`, or after oneAPI's `setvars.bat`. On Linux, use the `icpx`
+preset after `source /opt/intel/oneapi/setvars.sh` (the `icx` driver there does not link the C++
+standard library).
 
 Then open this repository in VS Code and press F5 (**Run SIMD Lens extension**). The Extension
 Development Host opens the `samples/` folder by itself, because VS Code cannot open the same folder in
@@ -53,8 +55,9 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    ```
    It adds `-fsave-optimization-record=yaml` for Clang. For Intel icx/icpx it also adds
    `-qopt-report=3`, because their YAML record has no loop vectorization results and only the `.optrpt`
-   report has them. icx on Windows writes both files to the working directory; the module names them
-   after each object instead, so that `--clean-yaml` can tell whether they are current.
+   report has them. icx on Windows writes both files to the working directory, and icpx names the report
+   after the source; the module names them after each object instead, so that `--clean-yaml` can tell
+   whether they are current.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a `POST_BUILD` command).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least

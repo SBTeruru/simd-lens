@@ -20,15 +20,29 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "icx",
         "CMAKE_BUILD_TYPE": "Release"
-      }
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "icpx",
+      "displayName": "Intel oneAPI icpx (Ninja, Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-icpx",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "icpx",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     }
   ],
   "buildPresets": [
     { "name": "clang", "configurePreset": "clang" },
-    { "name": "icx", "configurePreset": "icx" }
+    { "name": "icx", "configurePreset": "icx" },
+    { "name": "icpx", "configurePreset": "icpx" }
   ],
   "testPresets": [
     { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true } },
-    { "name": "icx", "configurePreset": "icx", "output": { "outputOnFailure": true } }
+    { "name": "icx", "configurePreset": "icx", "output": { "outputOnFailure": true } },
+    { "name": "icpx", "configurePreset": "icpx", "output": { "outputOnFailure": true } }
   ]
 }

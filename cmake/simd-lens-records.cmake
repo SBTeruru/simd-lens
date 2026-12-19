@@ -15,7 +15,8 @@
 #                             <object>.optrpt. icx/icpx also get -qopt-report=3:
 #                             their loop vectorization results are only there.
 #
-# Verified with Clang 23 and icx 2026.2 on Windows; icpx on Linux is not.
+# Verified with Clang 23 and icx 2026.2 on Windows, and with icpx 2026.2 on
+# Linux.
 
 get_property(_simd_lens_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
 foreach(_lang IN ITEMS C CXX)
