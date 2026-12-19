@@ -515,16 +515,20 @@ simd-lens-cli \
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
 * `--clean-yaml`: 古い `.opt.yaml` / `.optrpt` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
-* CMake のカスタムターゲットとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される。レコードを出す全ターゲットに依存させ、それらのコンパイルが終わってから毎回実行する。
+* CMake のカスタムコマンドとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される。`simd-lens.json` を出力とし、レコードを出す全ターゲットを `DEPENDS` に並べる（**差分更新**）。
   ```cmake
-  get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)  # add_executable / add_library の後
-  add_custom_target(simd-lens-json ALL
+  # add_executable / add_library の後。実行ファイルとライブラリだけを DEPENDS に並べる。
+  get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/simd-lens.json"
     COMMAND simd-lens-cli --workspace "${CMAKE_SOURCE_DIR}" --build-dir "${CMAKE_BINARY_DIR}" --clean-yaml
+    DEPENDS ${_targets}   # プロファイルの CSV を渡すなら、そのファイルも
     VERBATIM)
-  add_dependencies(simd-lens-json ${_targets})
+  add_custom_target(simd-lens-json ALL DEPENDS "${CMAKE_BINARY_DIR}/simd-lens.json")
   ```
+  * `DEPENDS` に実行ファイル・ライブラリのターゲット名を書くと、CMake はそのターゲットの後に実行する順序と、そのファイルへの依存の両方を付ける。翻訳単位が再コンパイルされる（＝レコードが更新される）と必ずそのターゲットが再リンクされるので、`simd-lens.json` も作り直される。何も再ビルドされないビルドでは CLI は走らず、拡張の再読み込みも起きない。
   * 以前は1つのターゲットの `POST_BUILD` を勧めていたが、`POST_BUILD` はそのターゲットのリンク直後に走るため、依存関係のない他のターゲットのコンパイル（とレコード出力）と並行して実行されうる（`cmake/simd-lens-records.cmake` でこのリポジトリをビルドすると、テストのレコードが一部欠けた）。また、そのターゲットが再リンクされないビルドでは実行されなかった。
-  * `BUILDSYSTEM_TARGETS` はそのディレクトリのターゲットだけを返す。`add_subdirectory` で分かれたプロジェクトでは、各ディレクトリのターゲットも `add_dependencies` に加える。
+  * `BUILDSYSTEM_TARGETS` はそのディレクトリのターゲットだけを返し、INTERFACE ライブラリやカスタムターゲットも含む（`TYPE` で実行ファイル・ライブラリに絞る。このリポジトリの CMakeLists.txt 参照）。`add_subdirectory` で分かれたプロジェクトでは、各ディレクトリのターゲットも `DEPENDS` に加える。
+  * 検証: 変更なしの再ビルドでは CLI は走らず（`ninja: no work to do`）、テスト・CLI・サンプルのソース、プロファイル CSV のいずれかを更新したとき、および `simd-lens.json` を削除したときだけ作り直された。`cmake/simd-lens-records.cmake` 付きのクリーンビルドでも CLI は常に最後に走り、テストのエントリ数は毎回同じだった。
 
 ---
 

@@ -59,8 +59,8 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    after the source; the module names them after each object instead, so that `--clean-yaml` can tell
    whether they are current.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
-   (or add it as a custom target that depends on your targets, so that it runs after every build;
-   see [docs/SPECIFICATION.md §7](docs/SPECIFICATION.md)).
+   (or add it as a custom command whose output is `simd-lens.json` and which depends on your targets,
+   so that it runs after a build that rebuilt any of them; see [docs/SPECIFICATION.md §7](docs/SPECIFICATION.md)).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least
    `simdLens.hotspotThresholdPercent` of the CPU time. Use one of:
    - VTune: `vtune -collect hotspots -r <result> -- <app>`, then

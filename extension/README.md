@@ -25,7 +25,7 @@ the CPU time. The status bar shows the share of loops that vectorized, and of ho
 1. Build `simd-lens-cli` and compile your project with optimization records. See the
    [repository README](https://github.com/SBTeruru/simd-lens#using-it-on-your-project).
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml` after each build,
-   for example as a CMake custom target that depends on your targets.
+   for example as a CMake custom command that depends on your targets.
 3. The extension watches `${workspaceFolder}/build/simd-lens.json` and updates when it changes.
 
 ## Settings

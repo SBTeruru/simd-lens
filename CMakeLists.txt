@@ -95,18 +95,30 @@ if(SIMD_LENS_BUILD_SAMPLES)
   # vector_bench.pdb, which VTune needs to map samples to source lines.
   target_link_options(vector_bench PRIVATE -g)
 
-  # Run simd-lens-cli after every target of this directory, on every build.
-  # A POST_BUILD step on vector_bench raced with the other targets' compiles
+  # Regenerate simd-lens.json after the targets of this directory, and only
+  # when one of them was rebuilt. Naming an executable or library target in
+  # DEPENDS orders the command after it and reruns it whenever that target is
+  # relinked, which a recompile (and so a new record) always causes. A
+  # POST_BUILD step on vector_bench raced with the other targets' compiles
   # (with cmake/simd-lens-records.cmake they write records too) and was
   # skipped when vector_bench was not relinked.
-  get_property(_simd_lens_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-  add_custom_target(simd-lens-json ALL
+  get_property(_simd_lens_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  set(_simd_lens_targets "")
+  foreach(_t IN LISTS _simd_lens_all_targets)
+    get_target_property(_type ${_t} TYPE)
+    if(_type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY)$")
+      list(APPEND _simd_lens_targets ${_t})
+    endif()
+  endforeach()
+  set(_simd_lens_json "${CMAKE_BINARY_DIR}/simd-lens.json")
+  add_custom_command(OUTPUT "${_simd_lens_json}"
     COMMAND simd-lens-cli
             --workspace "${CMAKE_SOURCE_DIR}"
             --build-dir "${CMAKE_BINARY_DIR}"
             --clean-yaml
             ${_simd_lens_profile_args}
-    COMMENT "simd-lens: updating ${CMAKE_BINARY_DIR}/simd-lens.json"
+    DEPENDS ${_simd_lens_targets} ${SIMD_LENS_SAMPLE_VTUNE_CSV} ${SIMD_LENS_SAMPLE_PERF_REPORT}
+    COMMENT "simd-lens: updating ${_simd_lens_json}"
     VERBATIM)
-  add_dependencies(simd-lens-json ${_simd_lens_targets})
+  add_custom_target(simd-lens-json ALL DEPENDS "${_simd_lens_json}")
 endif()
