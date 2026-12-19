@@ -5,6 +5,7 @@ import * as path from 'path';
 import { parseReport, type FileEntry, type ProfileSource, type RemarkEntry, type SimdLensReport } from './schema';
 import { lookupKey, resolveKey, toHostForm } from './paths';
 import { shiftLines, sourceHash } from './tracking';
+import { expandFolderPath } from './cli';
 
 const WINDOWS = process.platform === 'win32';
 
@@ -36,15 +37,20 @@ function docKey(uri: vscode.Uri): string {
   return lookupKey(toHostForm(uri.fsPath, WINDOWS), WINDOWS);
 }
 
-export function resolveJsonPath(folder: vscode.WorkspaceFolder): vscode.Uri {
+/** The build directory searched for records (simdLens.buildDirectory). */
+export function resolveBuildDir(folder: vscode.WorkspaceFolder): string {
   const configured = vscode.workspace
     .getConfiguration('simdLens', folder.uri)
-    .get<string>('jsonPath', '${workspaceFolder}/build/simd-lens.json');
-  const expanded = configured.replace(/\$\{workspaceFolder\}/g, folder.uri.fsPath);
-  // normalize() resolves ".." so the file watcher gets a clean directory.
-  return vscode.Uri.file(
-    path.normalize(path.isAbsolute(expanded) ? expanded : path.join(folder.uri.fsPath, expanded)),
-  );
+    .get<string>('buildDirectory', '${workspaceFolder}/build');
+  return expandFolderPath(configured || '${workspaceFolder}/build', folder.uri.fsPath);
+}
+
+/** simdLens.jsonPath, or <build directory>/simd-lens.json when it is empty. */
+export function resolveJsonPath(folder: vscode.WorkspaceFolder): vscode.Uri {
+  const configured = vscode.workspace.getConfiguration('simdLens', folder.uri).get<string>('jsonPath', '');
+  // expandFolderPath normalizes ".." so the file watcher gets a clean directory.
+  const expanded = expandFolderPath(configured, folder.uri.fsPath);
+  return vscode.Uri.file(expanded || path.join(resolveBuildDir(folder), 'simd-lens.json'));
 }
 
 export class ReportStore implements vscode.Disposable {
@@ -63,7 +69,9 @@ export class ReportStore implements vscode.Disposable {
       this.emitter,
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.rebuildWatchers()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('simdLens.jsonPath')) this.rebuildWatchers();
+        if (e.affectsConfiguration('simdLens.jsonPath') || e.affectsConfiguration('simdLens.buildDirectory')) {
+          this.rebuildWatchers();
+        }
       }),
       vscode.workspace.onDidChangeTextDocument((e) => this.onEdit(e)),
       vscode.workspace.onDidSaveTextDocument((d) => this.checkHash(d.uri)),
@@ -165,7 +173,7 @@ export class ReportStore implements vscode.Disposable {
       this.log.appendLine(
         loaded.report
           ? `${loaded.jsonUri.fsPath}: removed`
-          : `${loaded.jsonUri.fsPath}: not found (run simd-lens-cli, or set simdLens.jsonPath)`,
+          : `${loaded.jsonUri.fsPath}: not found yet (build with optimization records, or set simdLens.buildDirectory)`,
       );
       loaded.report = undefined;
       return;

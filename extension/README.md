@@ -32,20 +32,22 @@ the CPU time. The status bar shows the share of loops that vectorized, and of ho
 
 ## Setup
 
-1. Configure your project with optimization records, without editing it, using
-   [`cmake/simd-lens-records.cmake`](https://github.com/SBTeruru/simd-lens/blob/main/cmake/simd-lens-records.cmake):
-   ```bash
-   cmake -B build -DCMAKE_PROJECT_INCLUDE=<path>/simd-lens-records.cmake ...
-   ```
-   No `-g` is needed. On Windows the module also links a PDB, which VTune needs to find source lines.
-2. Build. When the build writes records under `build/`, the extension runs `simd-lens-cli` and shows the
-   result. Set `simdLens.buildDirectory` if your build directory is elsewhere, and run
+1. Open your CMake project and run **SIMD Lens: Enable for This CMake Project**. With the
+   [CMake Tools](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cmake-tools) extension, this
+   adds the bundled records module to `cmake.configureSettings` (`CMAKE_PROJECT_INCLUDE`), configures,
+   and points `simdLens.buildDirectory` at the CMake Tools build directory. Your project files are not
+   changed. Without CMake Tools, it shows the `-DCMAKE_PROJECT_INCLUDE=...` option to add when you
+   configure.
+   The module adds the optimization record options. No `-g` is needed; on Windows the module also links
+   a PDB, which VTune needs to find source lines.
+2. Build. When the build writes records, the extension runs `simd-lens-cli` and shows the result. Run
    **SIMD Lens: Run simd-lens-cli** to update by hand.
 3. Optional: to show hot loops, set `simdLens.vtuneCsv` (or `simdLens.perfReport`) to a profile. The
    [repository README](https://github.com/SBTeruru/simd-lens#using-it-on-your-project) has the
    profiler commands.
 
 If your build already runs `simd-lens-cli` itself, set `simdLens.autoRun` to `false`.
+**SIMD Lens: Disable for This CMake Project** removes the module from `cmake.configureSettings`.
 
 ## Settings
 
@@ -53,7 +55,7 @@ If your build already runs `simd-lens-cli` itself, set `simdLens.autoRun` to `fa
 |---|---|---|
 | `simdLens.autoRun` | `true` | Run `simd-lens-cli` when a build writes optimization records. |
 | `simdLens.buildDirectory` | `${workspaceFolder}/build` | Where the records are. |
-| `simdLens.jsonPath` | `${workspaceFolder}/build/simd-lens.json` | Where `simd-lens.json` is written and read. |
+| `simdLens.jsonPath` | (in the build directory) | Where `simd-lens.json` is written and read. |
 | `simdLens.cliPath` | (bundled) | `simd-lens-cli` to run, if not the bundled one. User settings only. |
 | `simdLens.vtuneCsv`, `simdLens.vtuneLoops` | | VTune CSVs passed to `simd-lens-cli` (`--vtune-csv`, `--vtune-loops`). |
 | `simdLens.perfReport`, `simdLens.perfScript` | | perf output passed to `simd-lens-cli` (`--perf-report`, `--perf-script`). |

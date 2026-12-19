@@ -9,6 +9,7 @@ import { ProblemsReporter } from './problems';
 import { StatusIndicator } from './status';
 import { readSettings } from './settings';
 import { CliRunner } from './runner';
+import { disableForProject, enableForProject, installModule } from './setup';
 import { compareSeverity, severityOf, type Severity } from './severity';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -18,6 +19,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const problems = new ProblemsReporter(store);
   const status = new StatusIndicator(store);
   const runner = new CliRunner(context, log);
+  // Keep the copy that cmake.configureSettings points to in step with this version.
+  void installModule(context).catch((e) => log.appendLine(`could not copy the records module: ${String(e)}`));
   const updateStatus = () => status.update();
 
   const refreshFor = (uri: vscode.Uri | undefined) => {
@@ -67,6 +70,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('simdLens.runCli', async () => {
       if (await runner.runAll()) await store.reloadAll();
     }),
+    vscode.commands.registerCommand('simdLens.enableForCMakeProject', () => enableForProject(context, log)),
+    vscode.commands.registerCommand('simdLens.disableForCMakeProject', () => disableForProject(log)),
   );
 }
 

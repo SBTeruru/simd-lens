@@ -17,6 +17,7 @@ import { lookupKey, resolveKey, toHostForm } from '../paths';
 import { hoverAnchor } from '../anchor';
 import { bundledTarget, cliArgs, exeName, expandFolderPath, isRecordFile, outputOutdated } from '../cli';
 import * as nodePath from 'node:path';
+import { cmakePath, commandLineOption, disableSettings, enableSettings, isOurModule } from '../cmakeSetup';
 import { diagnosticMessage, instancesHeading, primaryReason, profileLine, splitMessages } from '../messages';
 
 test('diagnosticMessage marks hot loops in the text', () => {
@@ -328,4 +329,33 @@ test('record files and outdated output', () => {
   assert.equal(outputOutdated(undefined, 5), true);
   assert.equal(outputOutdated(10, 5), false);
   assert.equal(outputOutdated(10, 11), true);
+});
+
+test('enableSettings adds the module and keeps other settings', () => {
+  const mod = 'C:\\Users\\u\\globalStorage\\sbteruru.simd-lens\\simd-lens-records.cmake';
+  const value = 'C:/Users/u/globalStorage/sbteruru.simd-lens/simd-lens-records.cmake';
+  assert.equal(cmakePath(mod), value);
+  assert.deepEqual(enableSettings(undefined, mod), { kind: 'updated', settings: { CMAKE_PROJECT_INCLUDE: value } });
+  assert.deepEqual(enableSettings({ FOO: 'ON' }, mod), {
+    kind: 'updated',
+    settings: { FOO: 'ON', CMAKE_PROJECT_INCLUDE: value },
+  });
+  assert.deepEqual(enableSettings({ CMAKE_PROJECT_INCLUDE: value }, mod), { kind: 'unchanged' });
+  // An older copy of the module (another path) is replaced; someone else's include is not.
+  assert.equal(enableSettings({ CMAKE_PROJECT_INCLUDE: '/old/simd-lens-records.cmake' }, mod).kind, 'updated');
+  assert.deepEqual(enableSettings({ CMAKE_PROJECT_INCLUDE: '/p/other.cmake' }, mod), {
+    kind: 'conflict',
+    existing: '/p/other.cmake',
+  });
+  assert.equal(enableSettings({ CMAKE_PROJECT_INCLUDE: '' }, mod).kind, 'updated');
+});
+
+test('disableSettings removes only our module', () => {
+  assert.equal(disableSettings(undefined), null);
+  assert.equal(disableSettings({ CMAKE_PROJECT_INCLUDE: '/p/other.cmake' }), null);
+  assert.equal(disableSettings({ CMAKE_PROJECT_INCLUDE: '/g/simd-lens-records.cmake' }), undefined);
+  assert.deepEqual(disableSettings({ FOO: 'ON', CMAKE_PROJECT_INCLUDE: '/g/simd-lens-records.cmake' }), { FOO: 'ON' });
+  assert.ok(isOurModule('C:\\g\\simd-lens-records.cmake'));
+  assert.ok(!isOurModule('/g/my-simd-lens-records.cmake'));
+  assert.equal(commandLineOption('C:\\g\\simd-lens-records.cmake'), '"-DCMAKE_PROJECT_INCLUDE=C:/g/simd-lens-records.cmake"');
 });

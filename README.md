@@ -65,7 +65,10 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
 ## Using it on your project
 
 1. Build your project optimized as usual (for example `-O3 -march=native`, or `/O3 /QxHost` for icx on
-   Windows) and let `cmake/simd-lens-records.cmake` add the record options, without editing the project:
+   Windows) and let `cmake/simd-lens-records.cmake` add the record options, without editing the project.
+   In VS Code, run **SIMD Lens: Enable for This CMake Project**: with CMake Tools it sets
+   `cmake.configureSettings` to include the module that the extension bundles, and configures. Otherwise
+   pass the module yourself:
    ```bash
    cmake -B build -DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake ...
    ```

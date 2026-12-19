@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { bundledTarget, cliArgs, CLI_NAME, exeName, expandFolderPath, isRecordFile, outputOutdated } from './cli';
-import { resolveJsonPath } from './model';
+import { resolveBuildDir, resolveJsonPath } from './model';
 
 /** Quiet time after the last record change before the CLI runs, so that a build can finish. */
 const DEBOUNCE_MS = 1500;
@@ -18,13 +18,6 @@ interface FolderState {
   running: boolean;
   /** A record changed while the CLI ran: run again when it finishes. */
   pending: boolean;
-}
-
-export function resolveBuildDir(folder: vscode.WorkspaceFolder): string {
-  const configured = vscode.workspace
-    .getConfiguration('simdLens', folder.uri)
-    .get<string>('buildDirectory', '${workspaceFolder}/build');
-  return expandFolderPath(configured || '${workspaceFolder}/build', folder.uri.fsPath);
 }
 
 export class CliRunner implements vscode.Disposable {
@@ -125,7 +118,7 @@ export class CliRunner implements vscode.Disposable {
     } catch {
       outputTime = undefined;
     }
-    if (outputOutdated(outputTime, newest)) await this.run(state, 'simd-lens.json is older than the records', false);
+    if (outputOutdated(outputTime, newest)) await this.run(state, 'the report is missing or older than the records', false);
   }
 
   /** The CLI to run: the simdLens.cliPath setting, the bundled binary, or simd-lens-cli on PATH. */

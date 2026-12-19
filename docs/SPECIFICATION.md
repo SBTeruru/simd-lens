@@ -76,6 +76,8 @@ simd-lens/
 │   ├── tsconfig.json
 │   ├── media/                  # ガターアイコン (SVG)・拡張のアイコン
 │   ├── bin/                    # 同梱する simd-lens-cli（CI が作る。git 管理外。§6.5）
+│   ├── cmake/                  # 同梱する records モジュール（package 時にコピー。git 管理外。§6.6）
+│   ├── scripts/                # アイコン生成・package 前のコピー
 │   └── src/
 │       ├── extension.ts        # エントリポイント・コマンド・ステータスバー
 │       ├── model.ts            # JSON読込・Watcher管理・ハッシュ照合・行番号追従
@@ -88,6 +90,8 @@ simd-lens/
 │       ├── settings.ts         # 設定値の読み出し
 │       ├── runner.ts           # ビルド後の simd-lens-cli 自動実行（§6.5）
 │       ├── cli.ts              # CLI の場所・引数の組み立て (vscode 非依存)
+│       ├── setup.ts            # CMake プロジェクトへの組み込みコマンド（§6.6）
+│       ├── cmakeSetup.ts       # cmake.configureSettings の編集 (vscode 非依存)
 │       ├── schema.ts           # JSONスキーマ型・検証 (vscode 非依存)
 │       ├── severity.ts         # severity 判定・サマリー集計 (vscode 非依存)
 │       ├── paths.ts            # パス正規化 (vscode 非依存)
@@ -462,7 +466,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 ## 6. VS Code 拡張機能 UI/UX 仕様
 
 ### 6.1 設定項目 (`contributes.configuration`)
-* `simdLens.jsonPath`: 監視する `simd-lens.json` のパス（デフォルト: `${workspaceFolder}/build/simd-lens.json`）
+* `simdLens.jsonPath`: CLI が書き、拡張が読む `simd-lens.json` のパス（デフォルト: 空＝`simdLens.buildDirectory` の `simd-lens.json`。ビルドディレクトリを変えれば追従する）
 * `simdLens.hotspotThresholdPercent`: `critical` と判定する最小CPU時間割合（デフォルト: `5.0`）
 * `simdLens.hideColdWarnings`: `true` の場合、プロファイルが存在する状態（`profile_source` が `null` でない）では閾値未満の `warning` を非表示にする（デフォルト: `false`）
 * `simdLens.showSlpMissed`: `slp-vectorizer` の `missed` を表示する（デフォルト: `false`）
@@ -479,6 +483,7 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
 * `simdLens.refresh`: `simd-lens.json` の強制再読み込み
 * `simdLens.showHotspots`: 検出された `critical` / `warning` 箇所を、`critical` → CPU時間の降順でクイックピック一覧に表示してジャンプ
 * `simdLens.runCli`: 全ワークスペースフォルダーで `simd-lens-cli` を今すぐ実行する（§6.5。`autoRun` が `false` でも実行する）
+* `simdLens.enableForCMakeProject` / `simdLens.disableForCMakeProject`: CMake Tools の設定に records モジュールを足す・外す（§6.6）
 
 ### 6.2.1 問題（Problems）パネル
 表示中の `critical` / `warning` エントリを診断として常時出力する（`source: simd-lens`、`code`: pass 名）。
@@ -530,6 +535,20 @@ JSON が読み込まれていて `simdLens.enabled` が `true` のとき、ス�
   * 実行中に変更があれば、終了後にもう一度実行する。
   * 起動時に、`simd-lens.json` が無いか、どのレコードよりも古ければ実行する（VS Code を閉じている間のビルド）。
 * ビルド（CMake のカスタムコマンド、§7）でも CLI を実行している場合は、両方が同じ `simd-lens.json` を書くため `simdLens.autoRun` を `false` にする。
+
+### 6.6 CMake プロジェクトへの組み込み（Enable for This CMake Project）
+利用者が `cmake/simd-lens-records.cmake` の場所を調べて configure の引数に足す手間を無くすため、拡張にモジュールを同梱し、コマンド1つで CMake Tools に設定する。
+* **同梱**: `npm run package` の前処理（`scripts/prepackage.mjs`）がリポジトリの `cmake/simd-lens-records.cmake` を `extension/cmake/` にコピーし、`.vsix` に含める。
+* **置き場所**: 拡張の起動時とコマンド実行時に、拡張のグローバルストレージ（`context.globalStorageUri`、例: `%APPDATA%\Code\User\globalStorage\sbteruru.simd-lens\`）へコピーし（内容が同じなら書かない）、設定にはそのパスを書く。拡張本体のフォルダー名はバージョンを含むため、そこを指すと更新で壊れる。グローバルストレージのパスは更新しても変わらず、中身は起動のたびに新しい版に置き換わる。開発時（F5）はリポジトリの `cmake/` の版をコピーする。Remote（WSL・SSH）では拡張がリモート側で動くため、コピーもリモート側に置かれ、CMake から読める。
+* **Enable**（CMake Tools がある場合）:
+  * ワークスペースフォルダーの `cmake.configureSettings` に `CMAKE_PROJECT_INCLUDE: <コピーのパス>`（`/` 区切り）を足す。ほかのキーは残す。CMake Tools 1.17 以降はプリセット使用時もこの設定をキャッシュ変数として渡す。
+  * 既に別の `CMAKE_PROJECT_INCLUDE` がある場合は上書きせず、そのファイルから `include()` するよう案内する。値がこのモジュール名（`simd-lens-records.cmake`）で終わる古いコピーなら置き換える。
+  * 「Configure Now」で `cmake.configure` を実行する。コンパイル規則が変わるため、最初のビルドは全翻訳単位を再コンパイルする。
+  * CMake Tools のビルドディレクトリ（`cmake.buildDirectory` コマンド。プリセットの `binaryDir` も反映される）が `simdLens.buildDirectory` と違えば、ワークスペースフォルダーの `simdLens.buildDirectory` をそれに合わせる（フォルダー内なら `${workspaceFolder}/...` の形）。
+* **Enable**（CMake Tools が無い場合）: `"-DCMAKE_PROJECT_INCLUDE=<コピーのパス>"` を表示し、クリップボードにコピーできるようにする。
+* **Disable**: `cmake.configureSettings` から自分のモジュールの `CMAKE_PROJECT_INCLUDE` だけを消す。
+  * `simd-lens.json` と、ビルドディレクトリのレコード（`*.opt.yaml` / `*.optrpt`）を削除し、マーカーを消す。設定を消すだけでは既存の `simd-lens.json` が残ってマーカーが表示され続け、レコードが残っていると次の起動時に自動実行（§6.5）が `simd-lens.json` を作り直してしまう。
+  * 値は `CMakeCache.txt` に残り、次の configure・ビルドでもレコードが出力されるため、「Delete Cache and Reconfigure」（`cmake.cleanConfigure`）を案内する。メッセージには、外した設定と削除したファイルを書く。
 
 ---
 
@@ -589,3 +608,4 @@ simd-lens-cli \
 * **Milestone 5 (導入の簡略化)**
   * `-g` を不要にし、Windows の PDB は `cmake/simd-lens-records.cmake` が足す（§4.1、§4.2.1、§5.6）。
   * CLI を拡張に同梱し、ビルド後に拡張が自動で実行する（§6.5）。
+  * records モジュールを拡張に同梱し、コマンド1つで CMake Tools に設定する（§6.6）。

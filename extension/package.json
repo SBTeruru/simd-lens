@@ -45,9 +45,9 @@
       "properties": {
         "simdLens.jsonPath": {
           "type": "string",
-          "default": "${workspaceFolder}/build/simd-lens.json",
+          "default": "",
           "scope": "resource",
-          "markdownDescription": "Path of the `simd-lens.json` written by `simd-lens-cli`. `${workspaceFolder}` is supported."
+          "markdownDescription": "Path of the `simd-lens.json` that `simd-lens-cli` writes and the extension reads. Empty: `simd-lens.json` in `#simdLens.buildDirectory#`. `${workspaceFolder}` is supported."
         },
         "simdLens.autoRun": {
           "type": "boolean",
@@ -149,6 +149,16 @@
         "category": "SIMD Lens"
       },
       {
+        "command": "simdLens.enableForCMakeProject",
+        "title": "Enable for This CMake Project",
+        "category": "SIMD Lens"
+      },
+      {
+        "command": "simdLens.disableForCMakeProject",
+        "title": "Disable for This CMake Project",
+        "category": "SIMD Lens"
+      },
+      {
         "command": "simdLens.runCli",
         "title": "Run simd-lens-cli",
         "category": "SIMD Lens"
@@ -207,7 +217,7 @@
     "watch": "tsc -watch -p .",
     "test": "tsc -p . && node --test \"out/test/**/*.test.js\"",
     "vscode:prepublish": "npm run compile",
-    "prepackage": "node -e \"require('fs').copyFileSync('../LICENSE', 'LICENSE')\"",
+    "prepackage": "node scripts/prepackage.mjs",
     "package": "vsce package"
   },
   "devDependencies": {
