@@ -43,6 +43,7 @@ The extension only displays `simd-lens.json`. To write that file you need:
    ```bash
    cmake -B build -DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake ...
    ```
+   No `-g` is needed. On Windows the module also links a PDB, which VTune needs to find source lines.
 3. Run `simd-lens-cli --workspace <your project> --build-dir <your project>/build --clean-yaml` after
    each build, for example from a CMake custom command that depends on your targets. Add
    `--vtune-csv`, `--perf-report` or `--perf-script` to include a profile.

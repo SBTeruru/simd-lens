@@ -102,8 +102,10 @@ simd-lens/
 ## 4. データ仕様
 
 ### 4.1 入力データ1: コンパイラ最適化レコード (`*.opt.yaml`)
-* **生成オプション**: `-O3 -march=native -gline-tables-only -fsave-optimization-record=yaml`
+* **生成オプション**: `-O3 -march=native -fsave-optimization-record=yaml`
   * `-c foo.cpp -o foo.cpp.o` の場合、レコードはオブジェクトと同じディレクトリに `foo.cpp.opt.yaml` として出力される。
+  * **`-g` は不要**。Clang はレコードを出力するとき、自分で行テーブルを有効にする（ドライバーが `-debug-info-kind=line-tables-only` を付ける。Clang 23 で確認）。`-g` の有無で CLI の出力（行・判定・エントリ数）は変わらない。icx/icpx の `.optrpt` も `-g` の有無で同一だった（icpx 2026.2）。
+  * ただし Windows では、この自動の行テーブルは **DWARF** で出力され（lld-link が `.debug_line` のセクション名を警告する）、PDB に入らない。icx は行テーブル自体を出さない。VTune でソース行に割り当てるには `-gline-tables-only`（Windows では CodeView で出る）とリンク時の `/DEBUG` が要る（§4.2.1）。Linux では自動の行テーブルが実行ファイルに残るため、perf はそのまま行を解決できる。
 * **形式**: YAML マルチドキュメント。各ドキュメントは `--- !<Tag>` で始まり `...` で終わる。
   ```yaml
   --- !Passed
@@ -132,7 +134,7 @@ simd-lens/
   * `Pass`: パス名
   * `Name`: リマーク名（参考情報）
   * `DebugLoc`: `{ File, Line, Column }`。`DebugLoc` を持たないドキュメントは捨てる。
-    * `-gline-tables-only` では `Column` は常に `0` になる。
+    * Windows で `-gline-tables-only`（CodeView）を使うと `Column` は常に `0` になる。`-g` なし（自動の DWARF 行テーブル）や Linux では列番号が入る。拡張はホバー位置を行のテキストから決めるため（§6.3）、列番号は表示に影響しない。
     * `File` はコンパイル時のカレントディレクトリからの相対パスで記録されることがある（§5.1 参照）。
   * `Function`: マングル名（§5.3 の紐付け判定に使用）
   * `Args`: メッセージ構築用配列。各要素の値を順に連結して1行のメッセージを作る。
@@ -179,7 +181,10 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
   vtune -collect hotspots -r <result_dir> -- <app>
   vtune -report hotspots -r <result_dir> -group-by=source-line -format=csv -csv-delimiter=comma -report-output hotspots.csv
   ```
-  * Windows では実行ファイルに **PDB** が必要（無いと `Source Line` に割り当てられない）。Clang（MSVC ターゲット）ではコンパイルの `-gline-tables-only` に加えて **リンク時にも `-g`** を渡す（`samples/` は `target_link_options(... -g)` で対応）。
+  * Windows では実行ファイルに **CodeView の行テーブルを含む PDB** が必要（無いと全行が `[Unknown source file]` になる）。コンパイルに `-gline-tables-only`、リンクに `/DEBUG` を渡す。`cmake/simd-lens-records.cmake` はこれを自動で足す（§5.6）。`samples/` は `if(WIN32)` で同じオプションを指定している。
+    * `-g` なしのビルドでは、Clang がレコードのために有効にする行テーブルが DWARF のため PDB に入らず、`/DEBUG` でリンクしても全行が `[Unknown source file]` になった（Clang 23）。
+    * `/DEBUG` はリンカーの既定を `/OPT:NOREF,NOICF` に変えるため、リリースの既定に合わせて `/OPT:REF /OPT:ICF` も渡す。
+    * 検証: `-g` を一切指定しない CMake プロジェクト（`vector_bench.cpp`、Release）をモジュール付きで Clang 23 と icx 2026.2 でビルドし、ユーザーモードサンプリングの CSV がいずれも行に割り当てられ、CLI で 7 行中 6 行が結合された。
   * 既定のユーザーモードサンプリング（`sampling-mode=sw`）は間隔 10ms 固定。`-knob sampling-interval` はハードウェアサンプリング（`sampling-mode=hw`、サンプリングドライバーと管理者権限が必要）専用で、`sw` で指定するとエラーになる。
   * パスは Windows 形式（`C:\...`）で渡す。Git Bash の相対パス（`build/app.exe`）は実行に失敗した。
 * **抽出フィールド**（列はヘッダー名で特定し、順序には依存しない）:
@@ -207,7 +212,7 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
   perf report -i perf.data --stdio --no-children --sort srcline -F overhead,sample,srcline --percent-limit 0 \
               --addr2line-style=addr2line > perf.txt
   ```
-  * バイナリは `-gline-tables-only` 以上のデバッグ情報付きでビルドしておく（`srcline` の解決に必要）。
+  * `srcline` の解決には実行ファイルの行テーブルが要る。レコードを出力した翻訳単位は Clang が自動で行テーブルを付けるため、`-g` は不要（§4.1。`readelf -S` で `.debug_line` があることを確認）。
   * `--addr2line-style=addr2line`: perf 7.3.9（Arch Linux）+ Clang 23 の組み合わせでは、既定の libdw 方式（および llvm 方式）で行番号を解決できず、`srcline` が `main+1056` のような「シンボル+オフセット」になった。binutils の `addr2line` 方式では正しく `vector_bench.cpp:12` が得られたため、これを推奨コマンドに含める。
   * 実測時の `srcline` はファイル名のみ（`vector_bench.cpp:12`）だった。§4.2.1 の末尾一致で対応付けられる。
 * **形式**: `#` で始まる行はコメント。データ行は `<overhead>%  [<samples>]  <file>:<line>`。`<file>:<line>` の後ろの ` (discriminator N)` は無視する。`??:0`、`[unknown]` 等の行は結合対象外だが分母には含める。
@@ -439,7 +444,12 @@ VS Code拡張側の描画色およびフィルタリングを決定するロジ�
   * icx / clang-cl（MSVC 形式）: `/clang:-foptimization-record-file=<OBJECT>.opt.yaml`。icx は加えて `/Qopt-report:3 /Qopt-report-file:<OBJECT>.optrpt`。
   * icpx（GNU 形式）: 同様の `-foptimization-record-file` / `-qopt-report=3 -qopt-report-file`。
   * `CMAKE_PROJECT_INCLUDE` は FetchContent 等の入れ子の `project()` でも読まれるため、規則に既に追記済みなら何もしない。
-  * 最適化レベル・`-march`・`-gline-tables-only` はプロジェクト側の指定に任せる。
+  * 最適化レベル・`-march` はプロジェクト側の指定に任せる。`-g` は不要（§4.1）。
+  * Windows（Clang / icx で MSVC ABI）では、VTune のために `-gline-tables-only` と `/DEBUG /OPT:REF /OPT:ICF`（`LINKER:` 書式で、ドライバーごとに `-Xlinker` / `/Qoption,link,` へ変換される）を足す（§4.2.1）。
+    * `-gline-tables-only` は Debug / RelWithDebInfo 構成と、`CMAKE_<LANG>_FLAGS` が既に `-g*` / `/Z7` / `/Zi` を含む場合には足さない（プロジェクトのデバッグ情報を減らさないため）。
+    * `-DSIMD_LENS_PDB=OFF` でどちらも足さない。
+    * `/DEBUG` は最初の `project()`（トップディレクトリ）で `add_link_options` として一度だけ足し、配下のすべてのターゲットに効かせる。
+    * `-Xclang -gcodeview` で自動の行テーブルを CodeView にする方法は Clang では使えたが、icx では行テーブルが出なかったため、`-gline-tables-only` に統一した。`-gcodeview` 単体は完全なデバッグ情報（`constructor`）を有効にしてしまう。
   * 検証: TeruruLibrary を icx でビルドし、65 個の `.optrpt` がすべて `<オブジェクト>.optrpt` として出力され、`--clean-yaml` で「不明」0件・出力は従来と同一（957 エントリ）。オブジェクトだけを新しくすると、その翻訳単位のレコード2つだけが削除された。Linux の icpx 2026.2.1 でも、このリポジトリ（13 翻訳単位）の 26 個のレコードがすべて `<オブジェクト>.opt.yaml` / `<オブジェクト>.optrpt` として出力され、オブジェクトだけを新しくするとその翻訳単位のレコード2つだけが削除された。
 
 最新のレコードは削除しない（インクリメンタルビルドでは再コンパイルされない翻訳単位のレコードが再生成されないため）。

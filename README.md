@@ -63,7 +63,7 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
 
 ## Using it on your project
 
-1. Compile with `-O3 -march=native -gline-tables-only` (`/O3 /QxHost -gline-tables-only` for icx on
+1. Build your project optimized as usual (for example `-O3 -march=native`, or `/O3 /QxHost` for icx on
    Windows) and let `cmake/simd-lens-records.cmake` add the record options, without editing the project:
    ```bash
    cmake -B build -DCMAKE_PROJECT_INCLUDE=<simd-lens>/cmake/simd-lens-records.cmake ...
@@ -73,6 +73,10 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    report has them. icx on Windows writes both files to the working directory, and icpx names the report
    after the source; the module names them after each object instead, so that `--clean-yaml` can tell
    whether they are current.
+   You do not need `-g`: Clang turns on line tables by itself when it writes a record. On Windows the
+   module also adds `-gline-tables-only` and links with `/DEBUG`, because VTune reads source lines from
+   the PDB (it leaves out `-gline-tables-only` in Debug and RelWithDebInfo, and when `CMAKE_<LANG>_FLAGS`
+   already asks for debug info). Pass `-DSIMD_LENS_PDB=OFF` to turn that off.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
    (or add it as a custom command whose output is `simd-lens.json` and which depends on your targets,
    so that it runs after a build that rebuilt any of them; see [docs/SPECIFICATION.md §7](docs/SPECIFICATION.md)).
@@ -80,7 +84,8 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    `simdLens.hotspotThresholdPercent` of the CPU time. Use one of:
    - VTune: `vtune -collect hotspots -r <result> -- <app>`, then
      `vtune -report hotspots -r <result> -group-by=source-line -format=csv -csv-delimiter=comma -report-output hotspots.csv`,
-     then `--vtune-csv hotspots.csv`. On Windows, also link with `-g` so that a PDB is written.
+     then `--vtune-csv hotspots.csv`. On Windows this needs the PDB that the module above links; without
+     the module, compile with `-gline-tables-only` and link with `/DEBUG`.
      The line-based CSV only has the time spent in each line itself, so a loop that calls a function
      which is not inlined misses that time. To include it, also export the loop tree and pass it with
      `--vtune-loops`:

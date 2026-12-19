@@ -76,11 +76,10 @@ if(SIMD_LENS_BUILD_SAMPLES)
   if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     # icx on Windows (MSVC-style driver).
     target_compile_options(vector_bench PRIVATE
-      /O3 /QxHost -gline-tables-only
-      "/clang:-foptimization-record-file=${_records}.opt.yaml")
+      /O3 /QxHost "/clang:-foptimization-record-file=${_records}.opt.yaml")
   else()
     target_compile_options(vector_bench PRIVATE
-      -O3 -march=native -gline-tables-only -fsave-optimization-record=yaml)
+      -O3 -march=native -fsave-optimization-record=yaml)
   endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
     # icx/icpx keep loop vectorization results out of the YAML record (only
@@ -91,9 +90,14 @@ if(SIMD_LENS_BUILD_SAMPLES)
       target_compile_options(vector_bench PRIVATE -qopt-report=3 "-qopt-report-file=${_records}.optrpt")
     endif()
   endif()
-  # Keep line tables at link time too: on Windows this makes lld-link write
-  # vector_bench.pdb, which VTune needs to map samples to source lines.
-  target_link_options(vector_bench PRIVATE -g)
+  # No -g is needed for the records (Clang turns on line tables when it writes
+  # one). On Windows VTune maps samples to source lines through the PDB, which
+  # needs CodeView line tables and /DEBUG, as cmake/simd-lens-records.cmake
+  # adds them; /OPT:REF /OPT:ICF keep the release defaults that /DEBUG turns off.
+  if(WIN32)
+    target_compile_options(vector_bench PRIVATE -gline-tables-only)
+    target_link_options(vector_bench PRIVATE "LINKER:/DEBUG" "LINKER:/OPT:REF" "LINKER:/OPT:ICF")
+  endif()
 
   # Regenerate simd-lens.json after the targets of this directory, and only
   # when one of them was rebuilt. Naming an executable or library target in
