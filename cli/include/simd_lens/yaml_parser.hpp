@@ -24,6 +24,9 @@ struct RawRemark {
     std::string message;  // Args values concatenated
     std::optional<int> vector_width;
     std::optional<int> interleave_count;
+    // Set by the caller from the source: `line` is the header of a loop
+    // (§5.4). An !Analysis there explains only that loop (§5.3).
+    bool at_loop_header = false;
 };
 
 // Returns true for the passes simd-lens extracts: loop-vectorize and

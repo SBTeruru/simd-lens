@@ -328,6 +328,40 @@ TEST(aggregate_attaches_analysis) {
     CHECK(list[1].messages == std::vector<std::string>{"far loop"});
 }
 
+// Clang 22 reports an early-exit loop with an !Analysis on its header and no
+// !Missed. It must not explain another loop above it in the same function.
+TEST(aggregate_header_analysis_stays_on_its_loop) {
+    const auto LV = "loop-vectorize";
+    const auto header = [&](int line, std::string msg, std::string function = "f") {
+        auto r = make(RemarkKind::Analysis, LV, line, std::move(msg), std::move(function));
+        r.at_loop_header = true;
+        return r;
+    };
+    auto missed18 = make(RemarkKind::Missed, LV, 18, "loop not vectorized", "main");
+    missed18.at_loop_header = true;
+    auto passed40 = make(RemarkKind::Passed, LV, 40, "vectorized loop");
+    passed40.at_loop_header = true;
+    std::vector<RawRemark> in = {
+        missed18,
+        header(18, "cannot identify array bounds", "main"),
+        header(26, "potentially faulting load"),
+        header(26, "potentially faulting load", "main"),
+        header(26, "second reason", "main"),
+        passed40,
+        header(40, "interleaving not beneficial"),
+    };
+    const auto out = aggregate(in);
+    const auto& list = out.at("a.cpp");
+    CHECK_EQ(list.size(), std::size_t{3});
+    CHECK(list[0].messages == (std::vector<std::string>{"loop not vectorized", "cannot identify array bounds"}));
+    CHECK_EQ(list[1].line, 26);
+    CHECK(list[1].status == Status::Missed);
+    CHECK_EQ(list[1].missed_instances, 2);
+    CHECK(list[1].messages == (std::vector<std::string>{"potentially faulting load", "second reason"}));
+    CHECK(list[2].status == Status::Vectorized);
+    CHECK(list[2].messages == std::vector<std::string>{"vectorized loop"});
+}
+
 TEST(aggregate_partial_and_pass_separation) {
     auto v8 = make(RemarkKind::Passed, "loop-vectorize", 5, "vectorized loop");
     v8.vector_width = 8;

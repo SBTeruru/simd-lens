@@ -362,13 +362,17 @@ int run(const Options& opt) {
 
     // §5.4: LLVM reports some loops ("while (true) {") at the first statement
     // of the body. Move them to the header of the innermost enclosing loop.
+    // Mark the remarks that now sit on a loop header for §5.3.
     for (RawRemark& r : remarks) {
         if (r.pass != "loop-vectorize") continue;
         const LoopScanner* scanner = scanner_of(r.file);
-        if (!scanner || scanner->loop_end_line(r.line)) continue;
-        if (const auto head = scanner->enclosing_loop_line(r.line)) {
+        if (!scanner) continue;
+        if (scanner->loop_end_line(r.line)) {
+            r.at_loop_header = true;
+        } else if (const auto head = scanner->enclosing_loop_line(r.line)) {
             r.line = *head;
             r.column = 0;
+            r.at_loop_header = true;
         }
     }
 
