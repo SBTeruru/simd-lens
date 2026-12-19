@@ -515,12 +515,16 @@ simd-lens-cli \
 * `--include-external`: ワークスペース外のファイルも出力する（§5.1）。
 * `--clean-yaml`: 古い `.opt.yaml` / `.optrpt` を除外・削除する（§5.6）。
 * 終了コード: `0` 成功、`1` 入力エラー（引数不正・ディレクトリ不在）、`2` 出力失敗。個別の `.opt.yaml` のパース失敗は警告を標準エラーに出して継続する。
-* CMake の `POST_BUILD` カスタムコマンドとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される（`POST_BUILD` は対象ターゲットが再リンクされたときのみ実行される）。
+* CMake のカスタムターゲットとして組み込むことで、ビルド完了と同時に `simd-lens.json` が自動更新され、VS Code 上のマーカーが即座に反映される。レコードを出す全ターゲットに依存させ、それらのコンパイルが終わってから毎回実行する。
   ```cmake
-  add_custom_command(TARGET my_app POST_BUILD
+  get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)  # add_executable / add_library の後
+  add_custom_target(simd-lens-json ALL
     COMMAND simd-lens-cli --workspace "${CMAKE_SOURCE_DIR}" --build-dir "${CMAKE_BINARY_DIR}" --clean-yaml
     VERBATIM)
+  add_dependencies(simd-lens-json ${_targets})
   ```
+  * 以前は1つのターゲットの `POST_BUILD` を勧めていたが、`POST_BUILD` はそのターゲットのリンク直後に走るため、依存関係のない他のターゲットのコンパイル（とレコード出力）と並行して実行されうる（`cmake/simd-lens-records.cmake` でこのリポジトリをビルドすると、テストのレコードが一部欠けた）。また、そのターゲットが再リンクされないビルドでは実行されなかった。
+  * `BUILDSYSTEM_TARGETS` はそのディレクトリのターゲットだけを返す。`add_subdirectory` で分かれたプロジェクトでは、各ディレクトリのターゲットも `add_dependencies` に加える。
 
 ---
 

@@ -94,8 +94,13 @@ if(SIMD_LENS_BUILD_SAMPLES)
   # Keep line tables at link time too: on Windows this makes lld-link write
   # vector_bench.pdb, which VTune needs to map samples to source lines.
   target_link_options(vector_bench PRIVATE -g)
-  add_dependencies(vector_bench simd-lens-cli)
-  add_custom_command(TARGET vector_bench POST_BUILD
+
+  # Run simd-lens-cli after every target of this directory, on every build.
+  # A POST_BUILD step on vector_bench raced with the other targets' compiles
+  # (with cmake/simd-lens-records.cmake they write records too) and was
+  # skipped when vector_bench was not relinked.
+  get_property(_simd_lens_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  add_custom_target(simd-lens-json ALL
     COMMAND simd-lens-cli
             --workspace "${CMAKE_SOURCE_DIR}"
             --build-dir "${CMAKE_BINARY_DIR}"
@@ -103,4 +108,5 @@ if(SIMD_LENS_BUILD_SAMPLES)
             ${_simd_lens_profile_args}
     COMMENT "simd-lens: updating ${CMAKE_BINARY_DIR}/simd-lens.json"
     VERBATIM)
+  add_dependencies(simd-lens-json ${_simd_lens_targets})
 endif()

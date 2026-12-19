@@ -56,8 +56,8 @@ jobs:
           & $clang --version
           echo "CXX_COMPILER=$($clang -replace '\\', '/')" >> "$env:GITHUB_ENV"
 
-      # Builds the CLI, the unit tests and samples/vector_bench.cpp, whose
-      # POST_BUILD step runs simd-lens-cli on the sample's optimization record.
+      # Builds the CLI, the unit tests and samples/vector_bench.cpp; the
+      # simd-lens-json target then runs simd-lens-cli on the sample's record.
       - name: Configure
         run: cmake --preset clang "-DCMAKE_CXX_COMPILER=${{ env.CXX_COMPILER }}"
       - name: Build

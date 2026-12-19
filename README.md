@@ -8,7 +8,7 @@ See [docs/SPECIFICATION.md](docs/SPECIFICATION.md).
 ## Quick start
 
 ```bash
-# CLI, unit tests and the sample (the sample's POST_BUILD writes build/simd-lens.json)
+# CLI, unit tests and the sample (the simd-lens-json target writes build/simd-lens.json last)
 cmake --preset clang
 cmake --build --preset clang
 ctest --preset clang
@@ -59,7 +59,8 @@ checks the sample's `simd-lens.json`, and runs the extension's tests.
    after the source; the module names them after each object instead, so that `--clean-yaml` can tell
    whether they are current.
 2. Run `simd-lens-cli --workspace <repo> --build-dir <repo>/build --clean-yaml`
-   (or add it as a `POST_BUILD` command).
+   (or add it as a custom target that depends on your targets, so that it runs after every build;
+   see [docs/SPECIFICATION.md §7](docs/SPECIFICATION.md)).
 3. Optional: add a profile so that hot loops which did not vectorize are shown in red. Hot means at least
    `simdLens.hotspotThresholdPercent` of the CPU time. Use one of:
    - VTune: `vtune -collect hotspots -r <result> -- <app>`, then
