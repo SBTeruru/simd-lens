@@ -4,6 +4,8 @@ Shows in VS Code which loops the compiler vectorized, and which hot loops it did
 Combines Clang / Intel `icx`/`icpx` optimization records (`*.opt.yaml`, and `*.optrpt` for icx/icpx)
 with VTune or perf hotspots.
 See [docs/SPECIFICATION.md](docs/SPECIFICATION.md).
+The extension is on the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=sbteruru.simd-lens).
 
 ## Quick start
 
@@ -35,11 +37,24 @@ To try the VTune view without a profile, configure with
 
 ## Installing the extension
 
+Install **SIMD Lens** from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=sbteruru.simd-lens):
+search for `SIMD Lens` in the Extensions view, or run
+
+```bash
+code --install-extension sbteruru.simd-lens
+```
+
+The extension only displays `simd-lens.json`, so you also need to build `simd-lens-cli` from this
+repository (see [Quick start](#quick-start) and [Using it on your project](#using-it-on-your-project)).
+
+To try a version that is not released yet, build the `.vsix` yourself:
+
 ```bash
 cd extension
 npm install
 npm run package          # writes simd-lens-<version>.vsix
-code --install-extension simd-lens-0.1.0.vsix
+code --install-extension simd-lens-<version>.vsix
 ```
 
 CI (GitHub Actions) also builds the `.vsix` on every push to `main` and every pull request: download it
