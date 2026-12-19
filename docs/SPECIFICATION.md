@@ -186,7 +186,7 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
   * `Source File`
   * `Source Line`（`[Unknown]` 等の数値でない行は結合対象外）
   * `CPU Time`（秒）。列が無ければ `CPU Time:Self` → `CPU Time:Total` → `CPU Time` で始まる最初の列の順に探す。
-  * `CPI Rate`（**列が存在する場合のみ**パース。無ければ `null`）
+  * `CPI Rate`（**列が存在する場合のみ**パース。無ければ `null`）。ハードウェアサンプリングでのみ出る。Hotspots（`sampling-mode=hw`）では `Microarchitecture Usage:CPI Rate` という名前になるため、`CPI Rate` が無ければそちらを探す。完全一致で探すため、ハイブリッド CPU のコア種別ごとの列（`CPI Rate:Performance-core (P-core)` 等）は使わない。
 * **区切り文字**はヘッダー行から自動判定する（カンマ → タブ → セミコロン）。RFC 4180 のクォート、先頭の UTF-8 BOM、CRLF に対応する。
 * **`cpu_time_percent` は CSV の列に依存せず、CLI が「CSV 全行の `CPU Time` 合計」に対する割合として算出する。** ソース行に結び付かない行（`[Unknown]`、システムモジュール等）も分母に含める。
 * **ファイルの対応付け**（perf の `<file>` も同じ規則）: VTune の `Source File` はファイル名のみのことがあるため、
@@ -194,7 +194,10 @@ VTune CSV（§4.2.1）と perf report（§4.2.2）のどちらか一方を入力
   * それ以外（`solver.cpp`、`src/solver.cpp`）は、出力対象ファイルの絶対パスの **末尾一致**（`/` 区切り単位）で対応付ける。複数のファイルに一致する場合は誤結合を避けるためその行を捨て、件数を警告する。
   * 出力対象（リマークを持つファイル）に一致しない行は無視する。
 * 必須列が無い CSV は入力エラー（終了コード `1`）とする。
-* **検証状況**: VTune 2025.8（Windows 11、ユーザーモードサンプリング）の実出力で確認済み。ヘッダーは `Source File,Source Line,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPU Time:Overhead Time`、`Source File` はファイル名のみ（例: `vector_bench.cpp`）、`CPU Time` は秒の数値、BOM なし・カンマ区切り・CRLF。`CPI Rate` 列はユーザーモードサンプリングでは出力されない（ハードウェアサンプリングでの列名は未確認）。UI 確認用に、実測値ではない合成データ `samples/hotspots.synthetic.csv` も同梱する。
+* **検証状況**: VTune 2025.8（Windows 11、ユーザーモードサンプリング）の実出力で確認済み。ヘッダーは `Source File,Source Line,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPU Time:Overhead Time`、`Source File` はファイル名のみ（例: `vector_bench.cpp`）、`CPU Time` は秒の数値、BOM なし・カンマ区切り・CRLF。`CPI Rate` 列はユーザーモードサンプリングでは出力されない。UI 確認用に、実測値ではない合成データ `samples/hotspots.synthetic.csv` も同梱する。
+  * **ハードウェアサンプリングでの `CPI Rate`**（VTune 2025.8、Windows 11、Arrow Lake-S。`sampling-mode=hw` の計測は管理者権限が必要）:
+    * **Hotspots（`-knob sampling-mode=hw`）**: 実出力で確認済み。ヘッダーは `Source File,Source Line,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPU Time:Overhead Time,Instructions Retired,Microarchitecture Usage(%),Microarchitecture Usage:Microarchitecture Usage(%),Microarchitecture Usage:CPI Rate`。CPI は **`Microarchitecture Usage:CPI Rate`**（値は `1.491848` のような小数。命令が0件の行は空欄）。BOM なし・LF 改行だった。`samples/vector_bench.cpp` では 12 行中 10 行が結合され、18 行目のループ（`scatter_add`）は CPU 時間 68.2%・CPI 1.49 になった。VTune の viewpoint 定義（`config/viewpoint/2_hotspots_cpu_usage.cfg`）でも、CPI は `Microarchitecture Usage` を展開した子として置かれている。
+    * **Microarchitecture Exploration**: VTune 同梱の計測結果（`samples/en/C++/matrix_results/r001ue`、ハイブリッド CPU）から同じコマンドで出力して確認。列名は **`CPI Rate`** で、続けて `CPI Rate:Performance-core (P-core)`、`CPI Rate:Efficient-core (E-core)` が出る。ほかに `Clockticks`、`Instructions Retired` と、コア種別ごとのトップダウン指標が約 150 列並ぶ。CLI はこの CSV をそのまま読める。
 * 重みは `CPU Time`（秒）。`cpu_time_sec` と `cpi_rate` が得られる。
 
 #### 4.2.2 Linux `perf report`

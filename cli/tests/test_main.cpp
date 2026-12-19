@@ -561,6 +561,38 @@ TEST(vtune_csv_parsing) {
     CHECK(bad.error.contains("Source File"));
 }
 
+// Hardware event-based sampling. The first header is the start of a real
+// VTune 2025.8 report (Microarchitecture Exploration result shipped with
+// VTune, hybrid CPU): "CPI Rate" is followed by per-core-type columns.
+TEST(vtune_csv_hardware_sampling_cpi) {
+    const auto ue = parse_vtune_csv(
+        "Source File,Source Line,CPU Time,Clockticks,Clockticks:Performance-core (P-core),"
+        "Clockticks:Efficient-core (E-core),Instructions Retired,Instructions Retired:Performance-core (P-core),"
+        "Instructions Retired:Efficient-core (E-core),CPI Rate,CPI Rate:Performance-core (P-core),"
+        "CPI Rate:Efficient-core (E-core),Average CPU Frequency\n"
+        "multiply.c,50,204.465880,403692000000,151860000000,251832000000,258312000000,141756000000,"
+        "116556000000,1.562808,1.071277,2.160609,1974373424.718311\n");
+    CHECK(ue.table && ue.table->rows.size() == 1);
+    if (ue.table) {
+        CHECK_EQ(ue.table->rows[0].cpu_time_sec.value_or(-1), 204.46588);
+        CHECK_EQ(ue.table->rows[0].cpi_rate.value_or(-1), 1.562808);
+    }
+    // Hotspots with -knob sampling-mode=hw (real VTune 2025.8 output for
+    // samples/vector_bench.cpp): CPI is nested under Microarchitecture Usage,
+    // and empty for a line without retired instructions.
+    const auto hs = parse_vtune_csv(
+        "Source File,Source Line,CPU Time,CPU Time:Effective Time,CPU Time:Spin Time,CPU Time:Overhead Time,"
+        "Instructions Retired,Microarchitecture Usage(%),Microarchitecture Usage:Microarchitecture Usage(%),"
+        "Microarchitecture Usage:CPI Rate\n"
+        "vector_bench.cpp,19,0.260022,0.260022,0.0,0.0,876208000,10.4,10.4,1.491848\n"
+        "vector,690,0.002000,0.002000,0.0,0.0,0,0.0,0.0,\n");
+    CHECK(hs.table && hs.table->rows.size() == 2);
+    if (hs.table) {
+        CHECK_EQ(hs.table->rows[0].cpi_rate.value_or(-1), 1.491848);
+        CHECK(!hs.table->rows[1].cpi_rate.has_value());
+    }
+}
+
 TEST(profile_join_sums_loop_range) {
     std::map<std::string, FileEntry> files;
     Remark loop;

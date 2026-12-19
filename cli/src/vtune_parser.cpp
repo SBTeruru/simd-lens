@@ -129,7 +129,11 @@ ProfileParseResult parse_vtune_csv(std::string_view text) {
             }
         }
     }
-    const int col_cpi = find_column(header, {"CPI Rate"});
+    // Hardware sampling only. "CPI Rate" in a Microarchitecture Exploration
+    // report; hotspots with sampling-mode=hw nests it under Microarchitecture
+    // Usage (both seen with VTune 2025.8, §4.2.1). Never the per-core-type
+    // "CPI Rate:Performance-core (P-core)".
+    const int col_cpi = find_column(header, {"CPI Rate", "Microarchitecture Usage:CPI Rate"});
     if (col_file < 0 || col_line < 0 || col_cpu < 0) {
         std::string missing;
         for (const auto& [col, name] : {std::pair{col_file, "Source File"}, std::pair{col_line, "Source Line"},
