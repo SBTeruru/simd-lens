@@ -5,6 +5,21 @@
   "version": "0.1.0",
   "publisher": "sbteruru",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1b2230",
+    "theme": "dark"
+  },
+  "keywords": [
+    "simd",
+    "vectorization",
+    "clang",
+    "icx",
+    "vtune",
+    "perf",
+    "optimization",
+    "c++"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/SBTeruru/simd-lens.git"
